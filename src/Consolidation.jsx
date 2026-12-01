@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
 import { useMember, isSuperAdmin } from "./access";
 import {
@@ -7,6 +7,7 @@ import {
 import { analysePeriod } from "./consolidationAnalysis";
 import ImportPanel, { importToValues } from "./ConsolidationImport";
 import { lineLabel } from "./erpImport";
+import { fetchTrmMonth } from "./banrepRates";
 import ErpConnectionsTab from "./ErpConnections";
 
 const MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -178,19 +179,59 @@ function SummaryTab({ model, periodId, onGo, alerts }) {
 
 function FxTab({ period, currencies, editable, onSave }) {
   const fx = period.fx || {};
-  const set = (c, type, v) => onSave({ ...fx, [c]: { ...(fx[c] || {}), [type]: v } });
+  // Latest rates, including an edit still being saved (typing a rate and clicking the button right away must not lose it).
+  const latest = useRef(fx);
+  useEffect(() => { latest.current = period.fx || {}; }, [period.fx]);
+  const save = async (next) => {
+    const before = latest.current;
+    latest.current = next;
+    const ok = await onSave(next);
+    if (!ok && latest.current === next) latest.current = before;
+    return ok;
+  };
+  const set = (c, type, v) => save({ ...latest.current, [c]: { ...(latest.current[c] || {}), [type]: v } });
+  const [loading, setLoading] = useState(false);
+  const [note, setNote] = useState(null);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+
+  /** Fills the COP rates of the month from the official TRM; the other currencies are not touched. */
+  const fillFromBanrep = async () => {
+    setLoading(true);
+    setNote(null);
+    try {
+      const r = await fetchTrmMonth(period.id);
+      if (!mounted.current) return; // left the tab or changed month while it was loading
+      const current = latest.current.COP || {};
+      const replaced = [["avg", "Promedio"], ["close", "Cierre"]].filter(([k]) => Number(current[k]) && fmt(Number(current[k]), 2) !== fmt(r[k], 2));
+      if (replaced.length && !window.confirm(`¿Reemplazar las tasas COP/USD de ${periodLabel(period.id)} con la TRM?\n\n${replaced.map(([k, l]) => `• ${l}: ${fmt(Number(current[k]), 2)} → ${fmt(r[k], 2)}`).join("\n")}`)) return;
+      const ok = await save({ ...latest.current, COP: { ...current, avg: r.avg, close: r.close } });
+      if (ok && mounted.current) setNote({ type: "ok", text: `Tasas COP/USD de Banrep guardadas: promedio ${fmt(r.avg, 2)} (${r.days} días) y cierre ${fmt(r.close, 2)}.` });
+    } catch (e) {
+      if (mounted.current) setNote({ type: "error", text: e.message });
+    } finally {
+      if (mounted.current) setLoading(false);
+    }
+  };
+
   return (
     <section className="cons-card">
-      <h3>Tasas de {periodLabel(period.id)}</h3>
-      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.</p>
+      <div className="cons-card-head">
+        <h3>Tasas de {periodLabel(period.id)}</h3>
+        {editable && currencies.includes("COP") && (
+          <button className="people-secondary-button" disabled={loading} onClick={fillFromBanrep}>{loading ? "Consultando TRM…" : "Llenar tasas de Banrep"}</button>
+        )}
+      </div>
+      {note && <div className={note.type === "error" ? "board-doc-error" : "admin-notice"} role="status">{note.text}</div>}
+      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.{editable && currencies.includes("COP") ? " El botón de Banrep llena solo COP con la TRM oficial; las demás monedas se ingresan a mano." : ""}</p>
       <table className="admin-table cons-table">
         <thead><tr><th>Moneda</th><th className="num">Promedio del mes</th><th className="num">Cierre del mes</th></tr></thead>
         <tbody>
           {currencies.map((c) => (
             <tr key={c}>
               <td><b>{c}</b> / USD</td>
-              <td className="num"><AmountInput value={fx[c]?.avg} disabled={!editable} onCommit={(v) => set(c, "avg", v)} /></td>
-              <td className="num"><AmountInput value={fx[c]?.close} disabled={!editable} onCommit={(v) => set(c, "close", v)} /></td>
+              <td className="num"><AmountInput value={fx[c]?.avg} disabled={!editable || loading} onCommit={(v) => set(c, "avg", v)} /></td>
+              <td className="num"><AmountInput value={fx[c]?.close} disabled={!editable || loading} onCommit={(v) => set(c, "close", v)} /></td>
             </tr>
           ))}
         </tbody>
@@ -638,9 +679,11 @@ export default function FinancialsTool({ editable }) {
   };
 
   const saveFx = async (fx) => {
+    setMessage(null);
     const { data, error: err } = await supabase.from("consolidation_periods").update({ fx }).eq("id", periodId).select().single();
-    if (err) { setMessage({ type: "error", text: err.message }); return; }
+    if (err) { setMessage({ type: "error", text: err.message }); return false; }
     setState((s) => ({ ...s, periods: s.periods.map((p) => (p.id === periodId ? data : p)) }));
+    return true;
   };
 
   const newMonth = async () => {
@@ -724,7 +767,7 @@ export default function FinancialsTool({ editable }) {
           )}
           {tab === "summary" && <SummaryTab model={shown} periodId={periodId} onGo={setTab} alerts={analysis.alerts} />}
           {tab === "alerts" && !isHistory && <AlertsTab alerts={analysis.alerts} onAction={onAction} editable={canEdit} />}
-          {tab === "fx" && !isHistory && <FxTab period={period} currencies={currencies} editable={canEdit} onSave={saveFx} />}
+          {tab === "fx" && !isHistory && <FxTab key={periodId} period={period} currencies={currencies} editable={canEdit} onSave={saveFx} />}
           {tab === "entities" && !isHistory && (
             <>
               <div className="cons-entity-picker">
