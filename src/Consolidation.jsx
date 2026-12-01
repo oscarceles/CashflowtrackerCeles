@@ -8,6 +8,7 @@ import { analysePeriod } from "./consolidationAnalysis";
 import ImportPanel, { importToValues } from "./ConsolidationImport";
 import { lineLabel } from "./erpImport";
 import { fetchTrmMonth } from "./banrepRates";
+import { fetchFixMonth } from "./banxicoRates";
 import ErpConnectionsTab from "./ErpConnections";
 
 const MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
@@ -25,16 +26,17 @@ function downloadCsv(filename, rows) {
 }
 
 /** Amount field: accepts 1.234.567,89 or 1,234,567.89 (paste from the PDFs/Excel), shows thousands separators. */
-function AmountInput({ value, onCommit, disabled, placeholder }) {
+function AmountInput({ value, onCommit, disabled, placeholder, decimals = 2 }) {
   const [focused, setFocused] = useState(false);
   const [text, setText] = useState("");
-  const shown = focused ? text : value == null || value === "" ? "" : fmt(Number(value), 2);
+  const shown = focused ? text : value == null || value === "" ? "" : fmt(Number(value), decimals);
   return (
     <input className="cons-amount" inputMode="decimal" value={shown} placeholder={placeholder || "0"} disabled={disabled}
       onFocus={() => { setFocused(true); setText(value == null || value === "" ? "" : String(value)); }}
       onChange={(e) => setText(e.target.value)}
       onBlur={() => {
         setFocused(false);
+        if (text === (value == null ? "" : String(value))) return; // untouched: 17.264 must not be re-read as 17,264
         if (text.trim() === "") { if (value != null && value !== "") onCommit(null); return; }
         const n = parseAmount(text);
         if (Number.isFinite(n) && n !== Number(value)) onCommit(n);
@@ -177,6 +179,12 @@ function SummaryTab({ model, periodId, onGo, alerts }) {
   );
 }
 
+/** Official sources the Tasas tab can fill from: COP from the TRM, MXN from the FIX. */
+const RATE_SOURCES = {
+  COP: { source: "Banrep", decimals: 2, fetchMonth: fetchTrmMonth, dayType: "días" },
+  MXN: { source: "Banxico", decimals: 4, fetchMonth: fetchFixMonth, dayType: "días hábiles" },
+};
+
 function FxTab({ period, currencies, editable, onSave }) {
   const fx = period.fx || {};
   // Latest rates, including an edit still being saved (typing a rate and clicking the button right away must not lose it).
@@ -190,27 +198,29 @@ function FxTab({ period, currencies, editable, onSave }) {
     return ok;
   };
   const set = (c, type, v) => save({ ...latest.current, [c]: { ...(latest.current[c] || {}), [type]: v } });
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(null);
   const [note, setNote] = useState(null);
   const mounted = useRef(true);
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
-  /** Fills the COP rates of the month from the official TRM; the other currencies are not touched. */
-  const fillFromBanrep = async () => {
-    setLoading(true);
+  /** Fills a currency's rates of the month from its official source; the other currencies are not touched. */
+  const fillFrom = async (c) => {
+    const { source, decimals, fetchMonth, dayType } = RATE_SOURCES[c];
+    setLoading(c);
     setNote(null);
     try {
-      const r = await fetchTrmMonth(period.id);
+      const r = await fetchMonth(period.id);
       if (!mounted.current) return; // left the tab or changed month while it was loading
-      const current = latest.current.COP || {};
-      const replaced = [["avg", "Promedio"], ["close", "Cierre"]].filter(([k]) => Number(current[k]) && fmt(Number(current[k]), 2) !== fmt(r[k], 2));
-      if (replaced.length && !window.confirm(`¿Reemplazar las tasas COP/USD de ${periodLabel(period.id)} con la TRM?\n\n${replaced.map(([k, l]) => `• ${l}: ${fmt(Number(current[k]), 2)} → ${fmt(r[k], 2)}`).join("\n")}`)) return;
-      const ok = await save({ ...latest.current, COP: { ...current, avg: r.avg, close: r.close } });
-      if (ok && mounted.current) setNote({ type: "ok", text: `Tasas COP/USD de Banrep guardadas: promedio ${fmt(r.avg, 2)} (${r.days} días) y cierre ${fmt(r.close, 2)}.` });
+      const current = latest.current[c] || {};
+      const f = (v) => fmt(Number(v), decimals);
+      const replaced = [["avg", "Promedio"], ["close", "Cierre"]].filter(([k]) => Number(current[k]) && f(current[k]) !== f(r[k]));
+      if (replaced.length && !window.confirm(`¿Reemplazar las tasas ${c}/USD de ${periodLabel(period.id)} con las de ${source}?\n\n${replaced.map(([k, l]) => `• ${l}: ${f(current[k])} → ${f(r[k])}`).join("\n")}`)) return;
+      const ok = await save({ ...latest.current, [c]: { ...current, avg: r.avg, close: r.close } });
+      if (ok && mounted.current) setNote({ type: "ok", text: `Tasas ${c}/USD de ${source} guardadas: promedio ${f(r.avg)} (${r.days} ${dayType}) y cierre ${f(r.close)}.` });
     } catch (e) {
       if (mounted.current) setNote({ type: "error", text: e.message });
     } finally {
-      if (mounted.current) setLoading(false);
+      if (mounted.current) setLoading(null);
     }
   };
 
@@ -218,20 +228,24 @@ function FxTab({ period, currencies, editable, onSave }) {
     <section className="cons-card">
       <div className="cons-card-head">
         <h3>Tasas de {periodLabel(period.id)}</h3>
-        {editable && currencies.includes("COP") && (
-          <button className="people-secondary-button" disabled={loading} onClick={fillFromBanrep}>{loading ? "Consultando TRM…" : "Llenar tasas de Banrep"}</button>
+        {editable && (
+          <div className="cons-card-actions">
+            {currencies.filter((c) => RATE_SOURCES[c]).map((c) => (
+              <button key={c} className="people-secondary-button" disabled={Boolean(loading)} onClick={() => fillFrom(c)}>{loading === c ? `Consultando ${RATE_SOURCES[c].source}…` : `Llenar tasas de ${RATE_SOURCES[c].source} (${c})`}</button>
+            ))}
+          </div>
         )}
       </div>
       {note && <div className={note.type === "error" ? "board-doc-error" : "admin-notice"} role="status">{note.text}</div>}
-      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.{editable && currencies.includes("COP") ? " El botón de Banrep llena solo COP con la TRM oficial; las demás monedas se ingresan a mano." : ""}</p>
+      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.{editable ? " Los botones llenan COP con la TRM oficial (Banrep) y MXN con el FIX (Banxico)." : ""}</p>
       <table className="admin-table cons-table">
         <thead><tr><th>Moneda</th><th className="num">Promedio del mes</th><th className="num">Cierre del mes</th></tr></thead>
         <tbody>
           {currencies.map((c) => (
             <tr key={c}>
               <td><b>{c}</b> / USD</td>
-              <td className="num"><AmountInput value={fx[c]?.avg} disabled={!editable || loading} onCommit={(v) => set(c, "avg", v)} /></td>
-              <td className="num"><AmountInput value={fx[c]?.close} disabled={!editable || loading} onCommit={(v) => set(c, "close", v)} /></td>
+              <td className="num"><AmountInput value={fx[c]?.avg} decimals={RATE_SOURCES[c]?.decimals} disabled={!editable || Boolean(loading)} onCommit={(v) => set(c, "avg", v)} /></td>
+              <td className="num"><AmountInput value={fx[c]?.close} decimals={RATE_SOURCES[c]?.decimals} disabled={!editable || Boolean(loading)} onCommit={(v) => set(c, "close", v)} /></td>
             </tr>
           ))}
         </tbody>

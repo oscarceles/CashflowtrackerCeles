@@ -35,7 +35,7 @@ supabase/board.sql    → Board: cap table, documentos de entidades locales y co
 supabase/people.sql   → tablas, reglas y cierre de nómina del módulo People (los datos salariales no van al repo)
 supabase/security-hardening.sql → roles de miembros, RLS por rol/módulo + hook que bloquea registros fuera de la lista (correr después de schema.sql)
 netlify.toml          → build, funciones y headers de seguridad (CSP, HSTS, anti-iframe)
-netlify/functions/    → funciones server-side: Board (documentos Series A y tareas/adjuntos) e invitación por correo de miembros
+netlify/functions/    → funciones server-side: Board (documentos Series A, tareas/adjuntos y tasas FIX de Banxico) e invitación por correo de miembros
 scripts/deploy-production.mjs → deploy a producción con las credenciales server-side de Board
 ```
 
