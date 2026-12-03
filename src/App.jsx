@@ -1070,13 +1070,13 @@ function OutflowsView({ state, setState, M }) {
     if (has27 && !window.confirm("¿Reemplazar la tabla 2027 actual (incluidos los cambios hechos a mano) por el cálculo desde el payroll?")) return;
     setCalc({ busy: true, error: null });
     try {
-      const { data, error } = await supabase.from("payroll_lines").select("period_id,area,total").gte("period_id", "2026-01").lte("period_id", "2026-12").limit(5000);
+      const { data, error } = await supabase.from("payroll_lines").select("period_id,area,total,base_salary,exit_type").gte("period_id", "2026-01").lte("period_id", "2026-12").limit(5000);
       if (error) throw error;
       if (!data?.length || !data.some((l) => l.period_id === payrollPeriod)) throw new Error(`No se encontró el payroll de ${monthLabel(payrollPeriod)}. Se necesita acceso de lectura a People.`);
       const r = buildOutflows2027({ lines: data, outflows: state.outflows, payrollPeriod, growth: esc });
       setState((s) => ({
         ...s, outflows2027: r.table,
-        outflows2027Meta: { payrollPeriod, growth: esc, calculatedAt: new Date().toISOString(), detail: Object.fromEntries(Object.entries(r.detail).map(([a, d]) => [a, { payroll: Math.round(d.payroll), rest: Math.round(d.rest), restMonthly: Math.round(d.restMonthly), clipped: d.clipped }])) },
+        outflows2027Meta: { payrollPeriod, growth: esc, calculatedAt: new Date().toISOString(), detail: Object.fromEntries(Object.entries(r.detail).map(([a, d]) => [a, { payroll: Math.round(d.payroll), prima: d.prima, rest: Math.round(d.rest), restMonthly: Math.round(d.restMonthly), clipped: d.clipped }])) },
       }));
       setCalc({ busy: false, error: null });
     } catch (e) { setCalc({ busy: false, error: e.message || String(e) }); }
@@ -1122,7 +1122,7 @@ function OutflowsView({ state, setState, M }) {
           <div style={{ fontWeight: 700, fontSize: 15, color: T.ink }}>Proyección 2027</div>
           <div style={{ fontSize: 13, color: T.sub, marginTop: 4, lineHeight: 1.6 }}>
             Cada área = payroll de {monthLabel(meta?.payrollPeriod || payrollPeriod)} (People, total con Deel y novedades) + el resto de sus gastos de 2026
-            (egresos 2026 del área − payroll 2026 del área, promedio mensual) aumentado {pct(meta?.growth ?? esc)} (escalación de Assumptions). Las celdas se pueden editar.
+            (egresos 2026 del área − payroll 2026 del área, promedio mensual) aumentado {pct(meta?.growth ?? esc)} (escalación de Assumptions), y en junio y diciembre la prima semestral (un salario base por persona de ese payroll). Las celdas se pueden editar.
             {!has27 && <b> Aún no se ha calculado: se muestra 2026 × (1 + {pct(esc)}).</b>}
             {meta?.calculatedAt && <> Calculado el {new Date(meta.calculatedAt).toLocaleDateString("es-CO", { dateStyle: "medium" })}.</>}
           </div>
@@ -1141,7 +1141,7 @@ function OutflowsView({ state, setState, M }) {
         <table style={{ borderCollapse: "collapse", width: "100%" }}>
           <thead><tr>
             <th style={th}>Area</th>
-            {has27 && meta?.detail && <><th style={thN}>Payroll/mes</th><th style={thN}>Resto/mes</th></>}
+            {has27 && meta?.detail && <><th style={thN}>Payroll/mes</th><th style={thN}>Resto/mes</th><th style={thN}>Prima jun/dic</th></>}
             {MONTHS_SHORT.map((m) => <th key={m} style={thN}>{m} '27</th>)}
             <th style={thN}>2027 total</th>
           </tr></thead>
@@ -1154,6 +1154,7 @@ function OutflowsView({ state, setState, M }) {
                   {has27 && meta?.detail && <>
                     <td style={{ ...tdN, color: T.sub }}>{d ? fmt$(d.payroll) : "—"}</td>
                     <td style={{ ...tdN, color: T.sub }} title={d?.clipped ? `En 2026 el payroll del área superó sus egresos (${fmt$(d.rest)}): resto = 0` : undefined}>{d ? <>{fmt$(d.restMonthly)}{d.clipped && <span style={{ color: T.amber }}> *</span>}</> : "—"}</td>
+                    <td style={{ ...tdN, color: T.sub }}>{d?.prima != null ? fmt$(d.prima) : "—"}</td>
                   </>}
                   {row27(a).map((v, mi) => (
                     <td key={mi} style={{ ...tdN, padding: 3 }}>
@@ -1170,6 +1171,7 @@ function OutflowsView({ state, setState, M }) {
               {has27 && meta?.detail && <>
                 <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(areas.reduce((s, a) => s + (meta.detail[a]?.payroll || 0), 0))}</td>
                 <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(areas.reduce((s, a) => s + (meta.detail[a]?.restMonthly || 0), 0))}</td>
+                <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(areas.reduce((s, a) => s + (meta.detail[a]?.prima || 0), 0))}</td>
               </>}
               {colTotals27.map((v, i) => <td key={i} style={{ ...tdN, fontWeight: 700 }}>{fmtK(v)}</td>)}
               <td style={{ ...tdN, fontWeight: 800 }}>{fmt$(colTotals27.reduce((s, v) => s + v, 0))}</td>
