@@ -325,7 +325,9 @@ export function paymentReview(invoices, clients, erpInvoices, { since = "2026-01
   const amountDiff = matched.filter((v) => v.erp.currency === "USD" && Math.abs(v.erp.total - v.amt) > 1);
   const paidNoDate = matched.filter((v) => !v.paid && v.erp.balance <= 0.005 && !v.erp.paidDate);
   const partial = matched.filter((v) => !v.paid && v.erp.balance > 0.005 && v.erp.balance < v.erp.total - 0.005);
-  const notInCashflow = (erpInvoices || []).filter((e) => e.number_key && (e.issue_date || "") >= since && !known.has(`${e.entity_id}|${e.number_key}`));
+  // Invoices to another group entity (e.g. Celes US → Xeles management fees) are intercompany, not customer billing.
+  const intercompany = (e) => entityOfRazon(e.customer) != null;
+  const notInCashflow = (erpInvoices || []).filter((e) => e.number_key && (e.issue_date || "") >= since && !known.has(`${e.entity_id}|${e.number_key}`) && !intercompany(e));
   const withNumber = invoices.filter((v) => numberKey(v.inv) && ["celes-us", "biai-colombia"].includes(entityOfClient.get(v.client)));
   const unmatched = withNumber.filter((v) => !matched.some((m) => m.id === v.id));
   return { applied, paidFromErp, matched, openInErp, amountDiff, paidNoDate, partial, notInCashflow, unmatched };

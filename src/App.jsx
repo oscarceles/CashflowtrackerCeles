@@ -257,9 +257,11 @@ export function computeModel(state, erp) {
     const activeClients = clients.filter((c) => c.active).length;
 
     /* runway: first week projected balance < 0 */
-    const zeroWeek = weeks.find((w) => w.projBal < 0);
-    const zeroWeekReal = weeks.find((w) => w.realBal < 0);
-    const minWeek = weeks.reduce((m, w) => (w.projBal < m.projBal ? w : m), weeks[0]);
+    // Runway looks forward: weeks that end today or later (past weeks are history, e.g. a negative month-end in the books).
+    const ahead = weeks.filter((w) => w.we >= today);
+    const zeroWeek = ahead.find((w) => w.projBal < 0);
+    const zeroWeekReal = ahead.find((w) => w.realBal < 0);
+    const minWeek = (ahead.length ? ahead : weeks).reduce((m, w) => (w.projBal < m.projBal ? w : m), (ahead.length ? ahead : weeks)[0]);
 
     /* concentration: billed by client */
     const byClient = {};
@@ -554,6 +556,8 @@ function InvestmentsView({ state, setState, today }) {
 function DashboardView({ M, A, go }) {
   const { kpi, monthly, overdue, dueSoon } = M;
   const zeroLabel = kpi.zeroWeek ? fmtD(kpi.zeroWeek.ws) : null;
+  // Months left in the projection (it ends in December 2027), counting the current one.
+  const monthsLeft = Math.max(0, (2027 - +M.today.slice(0, 4)) * 12 + 12 - +M.today.slice(5, 7) + 1);
   const chartData = monthly.map((m) => ({ label: m.label, Inflows: m.inflow, Investments: m.investment, Outflows: -m.outflow, "Projected balance": m.projBal, "Real balance (paid only)": m.realBal }));
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -563,13 +567,16 @@ function DashboardView({ M, A, go }) {
           <div style={{ padding: 20, minWidth: 260, borderRight: `1px solid ${T.line}` }}>
             <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.6, color: T.sub }}>Projected cash runway</div>
             <div style={{ fontSize: 30, fontWeight: 800, fontFamily: T.mono, color: kpi.zeroWeek ? T.red : T.green, margin: "6px 0 2px" }}>
-              {kpi.zeroWeek ? zeroLabel : "24+ months"}
+              {kpi.zeroWeek ? zeroLabel : `${monthsLeft}+ months`}
             </div>
             <div style={{ fontSize: 12.5, color: T.sub }}>
               {kpi.zeroWeek
                 ? <>Projected balance goes negative the week of <b>{zeroLabel}</b>, assuming all scheduled invoices are collected on time.</>
-                : "Balance stays positive through the full projection."}
+                : <>Balance stays positive from today through Dec 2027 (end of the projection){kpi.minWeek ? <>; lowest point <b>{fmtK(kpi.minWeek.projBal)}</b> the week of {fmtD(kpi.minWeek.ws)}</> : null}.</>}
             </div>
+            {M.useErp && M.lastAnchor && (
+              <div style={{ fontSize: 12, color: T.sub, marginTop: 6 }}>Starts from the bank balance in the books at the end of {monthLabel(M.lastAnchor)} (Contabilidad (ERP)).</div>
+            )}
             {kpi.zeroWeekReal && (
               <div style={{ fontSize: 12.5, color: T.red, marginTop: 6 }}>
                 ⚠ Counting <b>only cash already received</b>, the balance would run out the week of <b>{fmtD(kpi.zeroWeekReal.ws)}</b> — collections keep the company alive.
@@ -613,7 +620,10 @@ function DashboardView({ M, A, go }) {
 
       <Card>
         <div style={{ fontWeight: 700, marginBottom: 4 }}>Monthly cash flow — inflows vs outflows, projected & real balance</div>
-        <div style={{ fontSize: 12, color: T.sub, marginBottom: 10 }}>The gap between the two lines is money billed but not yet collected.</div>
+        <div style={{ fontSize: 12, color: T.sub, marginBottom: 10 }}>
+          The gap between the two lines is money billed but not yet collected{M.useErp && M.lastAnchor ? ` since the last month with bank balances in the books (${monthLabel(M.lastAnchor)}), where both lines equal the books` : ""}.
+          {" "}Outflows: accounting actuals for closed months with complete data, else the Outflow Schedule (2027 from its 2027 table).
+        </div>
         <div style={{ height: 300 }}>
           <ResponsiveContainer width="100%" height="100%">
             <ComposedChart data={chartData} margin={{ top: 8, right: 8, left: 8, bottom: 0 }}>
@@ -1475,7 +1485,8 @@ function AssumptionsView({ state, setState, resetAll, saved }) {
           <Field label="Opening cash balance, Jan 2026 ($)">
             <input type="number" style={inputStyle} value={a.opening} onChange={(e) => set("opening", +e.target.value || 0)} />
           </Field>
-          <Field label="2027 outflow escalation (0.1 = 10%)">
+          {a.useErp !== false && <div style={{ fontSize: 12, color: T.sub, marginTop: -6 }}>With accounting data on, the opening balance only drives the months before the first month-end with bank balances in the books.</div>}
+          <Field label="2027 escalation of non-payroll expenses (0.1 = 10%)">
             <input type="number" step="0.01" style={inputStyle} value={a.escalation} onChange={(e) => set("escalation", +e.target.value || 0)} />
           </Field>
           <Field label="Default payment delay for new clients (days)">
@@ -1505,9 +1516,10 @@ function AssumptionsView({ state, setState, resetAll, saved }) {
         <div style={{ fontWeight: 700, marginBottom: 8 }}>How the model works</div>
         <ol style={{ fontSize: 13, color: T.sub, lineHeight: 1.7, paddingLeft: 18, margin: 0 }}>
           <li><b>Clients</b> hold the contract terms (ARR per year, periodicity, delay). Adding one auto-generates its invoice schedule.</li>
-          <li><b>Invoices</b> are the source of truth for cash-in. Mark them paid with the real date as money lands.</li>
+          <li><b>Invoices</b> are the source of truth for cash-in. Mark them paid with the real date as money lands — or let the ERP do it: invoices collected in QuickBooks/Siigo count as paid on the payment date.</li>
           <li>Cash lands on the <b>actual payment date</b> if paid, else on the <b>expected date</b> (invoice + delay).</li>
-          <li><b>Weekly / Monthly / Dashboard</b> views recompute instantly from those two tables plus the Outflow budget.</li>
+          <li><b>Outflows</b>: closed months with complete accounting data use the books (cost + expenses + capitalized investment); the rest use the Outflow Schedule. 2027 comes from its 2027 table (November payroll + rest of 2026 expenses × (1 + escalation), plus the semester bonus in June and December).</li>
+          <li>At the end of each closed month with bank balances for the whole group in the books, both balances are reset to them (see <b>Contabilidad (ERP)</b>).</li>
           <li><b>Projected balance</b> assumes everything scheduled is collected; <b>Real balance</b> counts only cash already received.</li>
         </ol>
       </Card>
