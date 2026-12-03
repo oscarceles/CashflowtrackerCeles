@@ -761,3 +761,30 @@ export function applyMapping(imp, maps, { entity, entities, periodYear }) {
   const round = (o) => Object.fromEntries(Object.entries(o).map(([k, v]) => [k, Math.round(v * 100) / 100]));
   return { rows, bs: round(bs), pl: round(pl), niControl: niControl == null ? null : Math.round(niControl * 100) / 100, trialDifference: Math.round(check * 100) / 100 };
 }
+
+/** Stored import from the parsed files of one month (sign, results basis and accounts as JSON). */
+export function prepareImport(parsedList, { periodId, chart, basis = "auto", by }) {
+  const parsed = mergeExports(parsedList);
+  const year = +periodId.slice(0, 4);
+  resolveSign(parsed, (a) => suggestLine(a, chart, year), chart);
+  const chosen = basis !== "auto" && parsed.format !== "statement" ? basis : detectBasis(parsed, periodId, chart);
+  return toStoredImport(parsed, { chart, basis: chosen, by });
+}
+
+// The QuickBooks API names report groups with other capitalization than its Excel export and ends them with ":"
+// ("Non-current liabilities:" vs "Non-current Liabilities"). Codes that only differ in that are the same account.
+export const codeKey = (code) => String(code || "").toLowerCase().replace(/[’`]/g, "'").replace(/:(?=\s*(›|$))/g, "").replace(/\s+/g, " ").trim();
+
+/** Renames fetched account codes (and groups) to the codes already known for the entity, so comparison and saved mappings line up. */
+export function alignCodes(imp, knownCodes, knownGroups) {
+  const index = (list) => { const m = new Map(); for (const c of list) if (c && !m.has(codeKey(c))) m.set(codeKey(c), c); return m; };
+  const codes = index(knownCodes), groups = index(knownGroups);
+  return {
+    ...imp,
+    accounts: imp.accounts.map((a) => ({
+      ...a,
+      code: codes.get(codeKey(a.code)) || a.code,
+      ...(a.group ? { group: groups.get(codeKey(a.group)) || a.group } : {}),
+    })),
+  };
+}

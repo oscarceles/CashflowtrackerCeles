@@ -1,7 +1,7 @@
 import React, { useMemo, useRef, useState } from "react";
 import { BS_INPUT_LINES, PL_LINES, prevPeriodId } from "./consolidationEngine";
 import { readSpreadsheet } from "./sheetReader";
-import { CHARTS, SPECIAL_LINES, applyMapping, defaultChart, detectBasis, mergeExports, parseErpExport, resolveSign, suggestLine, toStoredImport } from "./erpImport";
+import { CHARTS, SPECIAL_LINES, applyMapping, defaultChart, parseErpExport, prepareImport, suggestLine } from "./erpImport";
 
 const fmt = (n, decimals = 2) => (Number.isFinite(n) ? n : 0).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
 const FORMAT_LABELS = { table: "Balanza de comprobación", ledger: "Auxiliar del libro mayor", statement: "Estados financieros presentados" };
@@ -18,14 +18,8 @@ export function importToValues({ values, imp, maps, entity, entities, model, per
   return { ...values, import: imp, bs: r.bs, pl_ytd: pl };
 }
 
-/** Stored import from the parsed files of one month (sign, results basis and accounts as JSON). */
-export function prepareImport(parsedList, { periodId, chart, basis = "auto", by }) {
-  const parsed = mergeExports(parsedList);
-  const year = +periodId.slice(0, 4);
-  resolveSign(parsed, (a) => suggestLine(a, chart, year), chart);
-  const chosen = basis !== "auto" && parsed.format !== "statement" ? basis : detectBasis(parsed, periodId, chart);
-  return toStoredImport(parsed, { chart, basis: chosen, by });
-}
+// Moved to erpImport.js (shared with the server-side Cashflow sync); re-exported for existing imports.
+export { prepareImport };
 
 function LineSelect({ value, onChange, disabled }) {
   return (

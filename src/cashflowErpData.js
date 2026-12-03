@@ -1,0 +1,72 @@
+// Cashflow ← accounting actuals: reads the cashflow_erp_* tables (written by the Netlify sync functions) and runs
+// «Sincronizar ahora» step by step through netlify/functions/cashflow-erp-sync.mjs.
+import { useCallback, useEffect, useState } from "react";
+import { supabase } from "./supabaseClient";
+import { buildActuals } from "./erpActuals";
+
+const MISSING_TABLE = /cashflow_erp_|does not exist|schema cache|PGRST205|42P01/i;
+
+async function selectAll(table, build) {
+  const { data, error } = await build(supabase.from(table).select("*"));
+  if (error) throw error;
+  return data || [];
+}
+
+/** Loads the stored actuals; { actuals, invoices, runs, loading, error, missing, reload }. */
+export function useErpData(enabled) {
+  const [data, setData] = useState({ actuals: null, invoices: [], runs: [], rows: [] });
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+  const [missing, setMissing] = useState(false);
+
+  const reload = useCallback(async () => {
+    if (!enabled) return;
+    setLoading(true); setError(null);
+    try {
+      const [rows, fx, invoices, runs] = await Promise.all([
+        selectAll("cashflow_erp_months", (q) => q.gte("period_id", "2025-12")),
+        selectAll("cashflow_erp_fx", (q) => q),
+        selectAll("cashflow_erp_invoices", (q) => q),
+        selectAll("cashflow_erp_runs", (q) => q.order("started_at", { ascending: false }).limit(10)),
+      ]);
+      setData({ actuals: rows.length ? buildActuals({ rows, fx }) : null, invoices, runs, rows });
+      setMissing(false);
+    } catch (e) {
+      const text = `${e?.message || ""} ${e?.code || ""}`;
+      if (MISSING_TABLE.test(text)) setMissing(true);
+      else setError(e?.message || String(e));
+    } finally { setLoading(false); }
+  }, [enabled]);
+
+  useEffect(() => { reload(); }, [reload]);
+  return { ...data, loading, error, missing, reload };
+}
+
+async function callSync(payload) {
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) throw new Error("La sesión expiró: vuelve a iniciar sesión.");
+  const response = await fetch("/.netlify/functions/cashflow-erp-sync", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || `Error ${response.status}`);
+  return body;
+}
+
+/** Runs a full sync; onProgress({ done, total, entry }) after each step. Returns the log. */
+export async function runErpSync(onProgress) {
+  const { runId, steps } = await callSync({ action: "plan" });
+  const log = [];
+  onProgress?.({ done: 0, total: steps.length, entry: null });
+  for (let i = 0; i < steps.length; i++) {
+    let entry;
+    try { entry = await callSync({ action: "step", runId, step: steps[i] }); } catch (e) { entry = { step: steps[i].kind, ok: false, error: e.message }; }
+    log.push(entry);
+    onProgress?.({ done: i + 1, total: steps.length, entry });
+  }
+  await callSync({ action: "finish", runId }).catch(() => null);
+  return log;
+}

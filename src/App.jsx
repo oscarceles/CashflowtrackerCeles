@@ -19,6 +19,8 @@ import LocalEntityView from "./BoardEntities";
 import FinancialsTool from "./Consolidation";
 import KpisView from "./BoardKpis";
 import "./board.css";
+import { ERP_ENTITIES, SOURCE_LABELS, applyErpPayments, modelActuals, paymentReview } from "./erpActuals";
+import { runErpSync, useErpData } from "./cashflowErpData";
 
 // True when the signed-in member can only view the current module.
 const ReadOnlyContext = React.createContext(false);
@@ -132,21 +134,39 @@ const STATUS_STYLE = {
   Scheduled: { c: T.gray, bg: T.grayBg },
 };
 
-function useModel(state) {
+// erp: accounting actuals loaded from cashflow_erp_* (src/CashflowErp.jsx). With assumptions.useErp (on by default):
+// invoices collected in the ERP count as paid, finished months use the accounting outflows, and the balances are
+// reset to the bank balance in the books at the end of each finished month that has it for the whole group.
+function useModel(state, erp) {
   const { clients, invoices, outflows, assumptions } = state;
   const investments = state.investments || [];
-  return useMemo(() => {
+  return useMemo(() => computeModel(state, erp), [clients, invoices, outflows, assumptions, investments, erp]);
+}
+
+export function computeModel(state, erp) {
+  const { clients, invoices, outflows, assumptions } = state;
+  const investments = state.investments || [];
+  {
     const today = assumptions.today;
     const esc = assumptions.escalation;
-    const withStatus = invoices.map((v) => ({ ...v, status: invStatus(v, today), cash: cashDate(v) }));
+    const useErp = assumptions.useErp !== false && Boolean(erp?.actuals);
+    const actual = useErp ? modelActuals(erp.actuals, today) : { anchors: {}, outflows: {}, revenue: {} };
+    const acctMonths = erp?.actuals?.months || {};
+    const sourceInvoices = useErp ? applyErpPayments(invoices, clients, erp.invoices) : invoices;
+    const withStatus = sourceInvoices.map((v) => ({ ...v, status: invStatus(v, today), cash: cashDate(v) }));
 
-    /* monthly outflow map */
+    /* monthly outflow map: budget, replaced by the accounting outflows of finished months */
     const areas = Object.keys(outflows);
+    const budgetByMonth = {};
     const outflowByMonth = {};
     ALL_MONTHS.forEach((mk, idx) => {
       const mi = idx % 12; const is27 = idx >= 12;
-      outflowByMonth[mk] = areas.reduce((s, a) => s + (outflows[a][mi] || 0) * (is27 ? 1 + esc : 1), 0);
+      budgetByMonth[mk] = areas.reduce((s, a) => s + (outflows[a][mi] || 0) * (is27 ? 1 + esc : 1), 0);
+      outflowByMonth[mk] = actual.outflows[mk] ?? budgetByMonth[mk];
     });
+    // Bank balance in the books at each anchored month end resets the balances from the next day on.
+    const resetOn = {};
+    ALL_MONTHS.forEach((mk) => { if (actual.anchors[mk] != null) resetOn[addMonths(`${mk}-01`, 1)] = actual.anchors[mk]; });
 
     const investmentByMonth = {};
     ALL_MONTHS.forEach((mk) => { investmentByMonth[mk] = 0; });
@@ -168,10 +188,23 @@ function useModel(state) {
       const out = outflowByMonth[mk];
       const net = inflow + investment - out;
       projBal += net; realBal += paid + investmentReceived - out;
-      return { mk, label: monthLabel(mk), inflow, paid, outstanding: inflow - paid, investment, investmentReceived, outflow: out, net, projBal, realBal };
+      const bank = actual.anchors[mk];
+      if (bank != null) { projBal = bank; realBal = bank; }
+      const acct = acctMonths[mk];
+      return {
+        mk, label: monthLabel(mk), inflow, paid, outstanding: inflow - paid, investment, investmentReceived, outflow: out, net, projBal, realBal,
+        budgetOutflow: budgetByMonth[mk], outflowActual: actual.outflows[mk] != null, bank: bank ?? null,
+        acctRevenue: acct?.revenueUsd ?? null, acctCash: acct?.cashUsd ?? null, acctOutflow: acct?.outflowUsd ?? null,
+      };
     });
 
-    /* weekly */
+    /* weekly: balances move day by day so they can be reset to the books at a month end */
+    const dayIn = {}, dayPaid = {}, dayInvest = {}, dayInvestRecv = {};
+    withStatus.forEach((v) => { dayIn[v.cash] = (dayIn[v.cash] || 0) + v.amt; if (v.paid) dayPaid[v.cash] = (dayPaid[v.cash] || 0) + v.amt; });
+    investments.forEach((v) => {
+      dayInvest[v.date] = (dayInvest[v.date] || 0) + v.amount;
+      if (v.date <= today) dayInvestRecv[v.date] = (dayInvestRecv[v.date] || 0) + v.amount;
+    });
     const weeks = [];
     let ws = "2025-12-29";
     let wProj = assumptions.opening, wReal = assumptions.opening;
@@ -187,12 +220,16 @@ function useModel(state) {
       let out = 0;
       for (let i = 0; i < 7; i++) {
         const d = addDays(ws, i); const mk = monthKey(d);
+        if (resetOn[d] != null) { wProj = resetOn[d]; wReal = resetOn[d]; }
+        let dayOut = 0;
         if (outflowByMonth[mk] != null) {
           const dim = new Date(+d.slice(0, 4), +d.slice(5, 7), 0).getDate();
-          out += outflowByMonth[mk] / dim;
+          dayOut = outflowByMonth[mk] / dim;
         }
+        out += dayOut;
+        wProj += (dayIn[d] || 0) + (dayInvest[d] || 0) - dayOut;
+        wReal += (dayPaid[d] || 0) + (dayInvestRecv[d] || 0) - dayOut;
       }
-      wProj += inflow + investment - out; wReal += paid + investmentReceived - out;
       weeks.push({ wk, ws, we, year: +we.slice(0, 4), inflow, paid, outstanding: inflow - paid, investment, outflow: out, net: inflow + investment - out, projBal: wProj, realBal: wReal, clients: inv, investments: weekInvestments });
       ws = addDays(ws, 7); wk++;
     }
@@ -249,7 +286,9 @@ function useModel(state) {
     });
 
     return {
-      today, withStatus, monthly, weeks, outflowByMonth, areas,
+      today, withStatus, monthly, weeks, outflowByMonth, budgetByMonth, areas, useErp,
+      erpPaidCount: withStatus.filter((v) => v.erpPaid).length,
+      lastAnchor: Object.keys(actual.anchors).filter((mk) => ALL_MONTHS.includes(mk)).sort().pop() || null,
       kpi: {
         total, paidTot, outstanding: total - paidTot, overdueAmt, overdueCount: overdue.length,
         dueSoonAmt, dueSoonCount: dueSoon.length, billed26, billed27, collected26,
@@ -262,7 +301,7 @@ function useModel(state) {
       },
       overdue, dueSoon, buckets, deferred,
     };
-  }, [clients, invoices, outflows, assumptions, investments]);
+  }
 }
 
 /* ============================= SMALL UI PIECES ============================= */
@@ -742,12 +781,13 @@ function InvoicesView({ state, setState, M }) {
                 <td style={tdN}>{fmt$(v.amt)}</td>
                 <td style={td}>{fmtD(v.edate)}{v.status === "Overdue" && <span style={{ color: T.red, fontSize: 11 }}> ({daysBetween(v.edate, M.today)}d)</span>}</td>
                 <td style={td}><Chip status={v.status} /></td>
-                <td style={td}>{v.adate ? fmtD(v.adate) : "—"}</td>
+                <td style={td}>{v.adate ? fmtD(v.adate) : "—"}{v.erpPaid && <span title={`Cobro registrado en ${SOURCE_LABELS[v.erp.source]} (${v.erp.number})`} style={{ marginLeft: 6, fontSize: 10.5, fontWeight: 700, color: T.blue, background: T.blueBg, borderRadius: 999, padding: "1px 6px" }}>ERP</span>}</td>
                 <td style={{ ...td, display: "flex", gap: 6 }}>
                   {!v.paid
                     ? <Btn edit small kind="green" onClick={() => markPaid(v.id)} title="Mark paid today">✓ Paid</Btn>
-                    : <Btn edit small kind="ghost" onClick={() => undoPaid(v.id)}>Undo</Btn>}
-                  <Btn edit small kind="ghost" onClick={() => setEditing({ ...v })}>Edit</Btn>
+                    : v.erpPaid ? null : <Btn edit small kind="ghost" onClick={() => undoPaid(v.id)}>Undo</Btn>}
+                  {/* Edit the stored invoice, not the copy with the ERP collection applied. */}
+                  <Btn edit small kind="ghost" onClick={() => setEditing({ ...(state.invoices.find((x) => x.id === v.id) || v) })}>Edit</Btn>
                   {!v.paid && <Btn edit small kind="danger" onClick={() => del(v.id)}>✕</Btn>}
                 </td>
               </tr>
@@ -972,6 +1012,7 @@ function MonthlyView({ M }) {
           <thead><tr>
             <th style={th}>Month</th><th style={thN}>Billed in</th><th style={thN}>Collected</th><th style={thN}>Outstanding</th><th style={thN}>Investments</th>
             <th style={thN}>Outflow</th><th style={thN}>Net</th><th style={thN}>Proj. balance</th><th style={thN}>Real balance</th>
+            <th style={thN}>Bancos (contab.)</th><th style={thN}>Ingresos contab.</th>
           </tr></thead>
           <tbody>
             {M.monthly.map((m) => (
@@ -981,15 +1022,22 @@ function MonthlyView({ M }) {
                 <td style={{ ...tdN, color: T.green }}>{fmt$(m.paid)}</td>
                 <td style={{ ...tdN, color: T.blue }}>{fmt$(m.outstanding)}</td>
                 <td style={{ ...tdN, color: T.blue }}>{m.investment ? fmt$(m.investment) : "—"}</td>
-                <td style={{ ...tdN, color: "#A33" }}>{fmt$(m.outflow)}</td>
+                <td style={{ ...tdN, color: "#A33" }} title={m.outflowActual ? `Egresos contables (presupuesto ${fmt$(m.budgetOutflow)})` : "Presupuesto (Outflow Schedule)"}>{m.outflowActual ? "⇄ " : ""}{fmt$(m.outflow)}</td>
                 <td style={{ ...tdN, color: m.net < 0 ? T.red : T.green }}>{fmt$(m.net)}</td>
-                <td style={{ ...tdN, fontWeight: 700, color: m.projBal < 0 ? T.red : T.ink }}>{fmt$(m.projBal)}</td>
+                <td style={{ ...tdN, fontWeight: 700, color: m.projBal < 0 ? T.red : T.ink }}>{m.bank != null ? "⇄ " : ""}{fmt$(m.projBal)}</td>
                 <td style={{ ...tdN, color: m.realBal < 0 ? T.red : T.sub }}>{fmt$(m.realBal)}</td>
+                <td style={{ ...tdN, color: m.acctCash < 0 ? T.red : T.sub }}>{m.acctCash != null ? fmt$(m.acctCash) : "—"}</td>
+                <td style={{ ...tdN, color: T.sub }}>{m.acctRevenue != null ? fmt$(m.acctRevenue) : "—"}</td>
               </tr>
             ))}
           </tbody>
         </table>
       </Card>
+      {M.useErp && (
+        <div style={{ fontSize: 12, color: T.sub }}>
+          ⇄ = dato de la contabilidad: egresos contables del mes y saldo igual a los bancos de la contabilidad al cierre (ver Contabilidad (ERP)). Las demás cifras de egresos son el presupuesto.
+        </div>
+      )}
     </div>
   );
 }
@@ -1108,6 +1156,188 @@ function ArAgingView({ M }) {
             {all.length === 0 && <tr><td style={td} colSpan={7}>No open receivables. 🎉</td></tr>}
           </tbody>
         </table>
+      </Card>
+    </div>
+  );
+}
+
+/* ============================= ACCOUNTING (ERP) ============================= */
+const fmtLocal = (n) => (n == null ? "—" : Math.round(n).toLocaleString("en-US"));
+const when = (isoText) => (isoText ? new Date(isoText).toLocaleString("es-CO", { dateStyle: "medium", timeStyle: "short" }) : "—");
+const SourceChip = ({ m }) => {
+  if (!m) return <span style={{ color: T.sub }}>—</span>;
+  const label = m.source === "financials" ? `Financials${m.status === "closed" ? " · cerrado" : " · borrador"}` : SOURCE_LABELS[m.source] || m.source;
+  const c = m.source === "financials" && m.status === "closed" ? T.green : m.source === "financials" ? T.amber : T.blue;
+  return <span style={{ fontSize: 11, fontWeight: 600, color: c, background: T.grayBg, borderRadius: 999, padding: "2px 8px", whiteSpace: "nowrap" }}>{label}</span>;
+};
+
+function ErpInvoiceTable({ title, note, rows, columns }) {
+  if (!rows.length) return null;
+  return (
+    <div style={{ marginTop: 14 }}>
+      <div style={{ fontWeight: 650, fontSize: 13 }}>{title} <span style={{ color: T.sub, fontWeight: 500 }}>({rows.length})</span></div>
+      {note && <div style={{ fontSize: 12, color: T.sub, margin: "2px 0 6px" }}>{note}</div>}
+      <div style={{ overflow: "auto", maxHeight: 320, border: `1px solid ${T.line}`, borderRadius: 6 }}>
+        <table style={{ borderCollapse: "collapse", width: "100%" }}>
+          <thead><tr>{columns.map((c) => <th key={c.label} style={c.num ? thN : th}>{c.label}</th>)}</tr></thead>
+          <tbody>{rows.map((r, i) => <tr key={r.id || r.erp_id || i}>{columns.map((c) => <td key={c.label} style={c.num ? tdN : td}>{c.value(r)}</td>)}</tr>)}</tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function AccountingView({ erp, M, state, setState }) {
+  const readOnly = React.useContext(ReadOnlyContext);
+  const [sync, setSync] = useState(null);
+  const [open, setOpen] = useState({});
+  const review = useMemo(() => paymentReview(state.invoices, state.clients, erp.invoices), [state.invoices, state.clients, erp.invoices]);
+  const useErp = state.assumptions.useErp !== false;
+  const lastRun = erp.runs[0];
+  const runSync = async () => {
+    setSync({ running: true, done: 0, total: 0, log: [] });
+    try {
+      await runErpSync(({ done, total, entry }) => setSync((s) => ({ ...s, done, total, log: entry ? [...s.log, entry] : s.log })));
+    } catch (e) { setSync((s) => ({ ...s, error: e.message })); }
+    setSync((s) => ({ ...s, running: false }));
+    await erp.reload();
+  };
+  const currentMonth = M.today.slice(0, 7);
+  const months = ALL_MONTHS.filter((mk) => mk <= currentMonth);
+  const byMk = Object.fromEntries(M.monthly.map((m) => [m.mk, m]));
+  const acct = erp.actuals?.months || {};
+  const dec25 = acct["2025-12"];
+  const failed = (lastRun?.log || []).filter((x) => !x.ok);
+  const entityName = (id) => ERP_ENTITIES.find((e) => e.id === id)?.short || id;
+  const dateDiff = review.matched.filter((v) => v.paid && !v.erpPaid && v.erp.paidDate && v.adate && v.adate !== v.erp.paidDate);
+
+  if (erp.missing) {
+    return (
+      <Card>
+        <div style={{ fontWeight: 700, marginBottom: 8 }}>Contabilidad (ERP) aún no está habilitada</div>
+        <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>Faltan las tablas <code>cashflow_erp_*</code> en Supabase. Un administrador debe ejecutar <code>supabase/cashflow-erp.sql</code> en el SQL Editor; después, «Sincronizar ahora» carga los datos.</div>
+      </Card>
+    );
+  }
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
+      <Card>
+        <div style={{ display: "flex", justifyContent: "space-between", gap: 16, flexWrap: "wrap", alignItems: "flex-start" }}>
+          <div style={{ maxWidth: 720 }}>
+            <div style={{ fontWeight: 700, marginBottom: 6 }}>Datos contables en el Cashflow</div>
+            <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>
+              Celes US desde <b>QuickBooks Online</b> y Biai desde <b>Siigo Nube</b> por API; Xeles (CONTPAQi, sin API) y los meses ya cargados de todas las entidades desde <b>Board → Financials</b>.
+              Se sincroniza solo cada día (6:00 a. m. Colombia) y con el botón. Con la opción activa, las facturas cobradas en el ERP cuentan como pagadas,
+              los meses terminados usan los egresos contables cuando incluyen la inversión capitalizada (CAPEX) y el saldo se ajusta a los bancos de la contabilidad al cierre de cada mes que los tenga para las tres entidades.
+            </div>
+            <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, marginTop: 10, color: T.ink }}>
+              <input type="checkbox" checked={useErp} disabled={readOnly} onChange={(e) => setState((s) => ({ ...s, assumptions: { ...s.assumptions, useErp: e.target.checked } }))} />
+              Usar los datos contables en la proyección
+            </label>
+          </div>
+          <div style={{ minWidth: 240, textAlign: "right" }}>
+            <Btn edit onClick={runSync} disabled={sync?.running}>{sync?.running ? `Sincronizando… ${sync.done}/${sync.total || "?"}` : "⟳ Sincronizar ahora"}</Btn>
+            <div style={{ fontSize: 12, color: T.sub, marginTop: 8 }}>
+              {lastRun ? <>Última: {when(lastRun.finished_at || lastRun.started_at)} · {lastRun.trigger === "daily" ? "diaria" : `manual (${lastRun.started_by})`}
+                {" · "}<b style={{ color: lastRun.ok === false ? T.red : lastRun.ok ? T.green : T.amber }}>{lastRun.ok === false ? `${failed.length} con error` : lastRun.ok ? "OK" : "en curso"}</b></> : "Sin sincronizaciones todavía."}
+            </div>
+          </div>
+        </div>
+        {sync?.error && <div style={{ marginTop: 10, color: T.red, fontSize: 13 }}>{sync.error}</div>}
+        {erp.error && <div style={{ marginTop: 10, color: T.red, fontSize: 13 }}>No se pudieron leer los datos contables: {erp.error}</div>}
+        {(sync?.log?.length ? sync.log.filter((x) => !x.ok) : failed).map((x, i) => (
+          <div key={i} style={{ marginTop: 6, fontSize: 12.5, color: T.red }}>✕ {x.step}: {x.error}</div>
+        ))}
+        {!sync?.running && sync?.log?.length > 0 && <div style={{ marginTop: 6, fontSize: 12.5, color: T.green }}>✓ {sync.log.filter((x) => x.ok).length} de {sync.log.length} pasos completados.</div>}
+      </Card>
+
+      <Card style={{ padding: 0, overflow: "auto" }}>
+        <div style={{ padding: "14px 16px 4px", fontWeight: 700 }}>Caja y resultados por mes (USD, sin intercompañía)</div>
+        <div style={{ padding: "0 16px 10px", fontSize: 12.5, color: T.sub, lineHeight: 1.6 }}>
+          Egresos = costo de ventas + gastos operacionales + inversión capitalizada (variación de intangibles y PP&E). Resultados a tasa promedio y bancos a tasa de cierre de Financials (si el mes no tiene tasa, la última disponible, marcada «prov.»).
+          Por entidad se usa: mes cerrado en Financials › ERP › borrador de Financials. Despliega un mes para ver cada entidad.
+          {dec25?.cashUsd != null && <> Caja contable consolidada al 31-dic-2025: <b>{fmt$(dec25.cashUsd)}</b> (caja inicial en Assumptions: {fmt$(state.assumptions.opening)}).</>}
+        </div>
+        <table style={{ borderCollapse: "collapse", width: "100%" }}>
+          <thead><tr>
+            <th style={th}>Mes</th><th style={th}>Fuente</th><th style={thN}>Bancos</th><th style={thN}>Ingresos contables</th><th style={thN}>Costo + gasto</th>
+            <th style={thN}>CAPEX</th><th style={thN}>Egresos</th><th style={thN}>Presupuesto</th><th style={th}>En el modelo</th>
+          </tr></thead>
+          <tbody>
+            {months.map((mk) => {
+              const a = acct[mk];
+              const m = byMk[mk];
+              const missingEntities = a ? ERP_ENTITIES.filter((e) => !a.entities[e.id]).map((e) => e.short) : [];
+              const used = [m?.bank != null && "saldo", m?.outflowActual && "egresos"].filter(Boolean);
+              return (
+                <React.Fragment key={mk}>
+                  <tr style={{ cursor: a ? "pointer" : "default" }} onClick={() => a && setOpen((o) => ({ ...o, [mk]: !o[mk] }))}>
+                    <td style={{ ...td, fontWeight: 600 }}>{a ? (open[mk] ? "▾ " : "▸ ") : ""}{monthLabel(mk)}</td>
+                    <td style={td}>{!a ? <span style={{ color: T.sub }}>Sin datos</span>
+                      : a.source === "history" ? <span style={{ fontSize: 12 }}>Histórico consolidado</span>
+                        : a.complete ? <span style={{ fontSize: 12 }}>3 entidades{a.provisional ? " · prov." : ""}</span>
+                          : <span style={{ fontSize: 12, color: T.amber }}>Falta {missingEntities.join(", ")}</span>}</td>
+                    <td style={{ ...tdN, color: a?.cashUsd < 0 ? T.red : T.ink }}>{a?.cashUsd != null ? fmt$(a.cashUsd) : "—"}</td>
+                    <td style={tdN}>{a?.revenueUsd != null ? fmt$(a.revenueUsd) : "—"}</td>
+                    <td style={tdN}>{a?.opsUsd != null ? fmt$(a.opsUsd) : "—"}</td>
+                    <td style={tdN}>{a?.capexUsd != null ? fmt$(a.capexUsd) : a?.outflowUsd != null ? <span style={{ color: T.sub }} title="Sin balance del mes anterior para todas las entidades">n/d</span> : "—"}</td>
+                    <td style={{ ...tdN, fontWeight: 700 }}>{a?.outflowUsd != null ? fmt$(a.outflowUsd) : "—"}</td>
+                    <td style={{ ...tdN, color: T.sub }}>{fmt$(M.budgetByMonth[mk])}</td>
+                    <td style={{ ...td, fontSize: 12, color: used.length ? T.green : T.sub }}>{used.length ? `✓ ${used.join(" y ")}` : mk >= currentMonth ? "mes en curso" : "—"}</td>
+                  </tr>
+                  {open[mk] && a && ERP_ENTITIES.map((e) => {
+                    const x = a.entities[e.id];
+                    return (
+                      <tr key={e.id} style={{ background: T.bg }}>
+                        <td style={{ ...td, paddingLeft: 26, color: T.sub }}>{e.short} <span style={{ fontSize: 11 }}>({e.currency})</span></td>
+                        <td style={td}><SourceChip m={x} />{x?.syncedAt && <span style={{ fontSize: 11, color: T.sub, marginLeft: 6 }}>{when(x.syncedAt)}</span>}</td>
+                        <td style={tdN} title={x && e.currency !== "USD" ? `${fmtLocal(x.cashLocal)} ${e.currency} / ${x.fxClose}` : undefined}>{x?.cashUsd != null ? fmt$(x.cashUsd) : "—"}</td>
+                        <td style={tdN}>{x?.revenueUsd != null ? fmt$(x.revenueUsd) : "—"}</td>
+                        <td style={tdN}>{x?.opsUsd != null ? fmt$(x.opsUsd) : "—"}</td>
+                        <td style={tdN}>{x?.capexUsd != null ? fmt$(x.capexUsd) : "—"}</td>
+                        <td colSpan={3} style={{ ...td, whiteSpace: "normal", fontSize: 12, color: T.sub }}>
+                          {x ? [e.currency !== "USD" && x.fxAvg ? `Tasa prom. ${x.fxAvg} · cierre ${x.fxClose}${x.fxProvisional ? " (prov.)" : ""}` : null, x.missingRate ? `Falta la tasa ${e.currency}.` : null, ...x.notes].filter(Boolean).join(" ") : a.source === "history" ? "Incluido en el histórico consolidado." : "Sin datos de este mes."}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </React.Fragment>
+              );
+            })}
+          </tbody>
+        </table>
+      </Card>
+
+      <Card>
+        <div style={{ fontWeight: 700, marginBottom: 6 }}>Cobros de facturas</div>
+        <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>
+          Las facturas del Cashflow se emparejan con las del ERP por entidad (razón social Celes del cliente) y número.
+          Si el ERP la tiene saldada con un pago (QuickBooks) o recibo de caja (Siigo), cuenta como pagada en esa fecha, salvo que ya se haya marcado pagada a mano.
+          Xeles no tiene cobros automáticos (CONTPAQi no tiene API).
+        </div>
+        <div style={{ display: "flex", gap: 22, flexWrap: "wrap", margin: "12px 0 4px", fontSize: 13 }}>
+          <div>Facturas ERP leídas: <b>{erp.invoices.length}</b></div>
+          <div>Emparejadas: <b>{review.matched.length}</b></div>
+          <div>Pagadas desde el ERP: <b style={{ color: T.green }}>{review.paidFromErp.length}</b></div>
+          <div>Para revisar: <b style={{ color: T.amber }}>{review.openInErp.length + review.amountDiff.length + review.partial.length + review.paidNoDate.length}</b></div>
+        </div>
+        <ErpInvoiceTable title="Pagadas según el ERP" note="Marcadas como pagadas en el modelo con la fecha del ERP (no se guardan en el registro del Cashflow)." rows={review.paidFromErp}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Monto", num: true, value: (v) => fmt$(v.amt) }, { label: "Fecha esperada", value: (v) => fmtD(v.edate) }, { label: "Pagada (ERP)", value: (v) => fmtD(v.adate) }]} />
+        <ErpInvoiceTable title="Pagadas en el Cashflow pero abiertas en el ERP" note="Falta registrar el cobro en el ERP o el pago marcado no corresponde." rows={review.openInErp}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Monto", num: true, value: (v) => fmt$(v.amt) }, { label: "Pagada (Cashflow)", value: (v) => fmtD(v.adate) }, { label: "Saldo en ERP", num: true, value: (v) => `${fmtLocal(v.erp.balance)} ${v.erp.currency}` }]} />
+        <ErpInvoiceTable title="Abonos parciales" rows={review.partial}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Total ERP", num: true, value: (v) => `${fmtLocal(v.erp.total)} ${v.erp.currency}` }, { label: "Saldo ERP", num: true, value: (v) => `${fmtLocal(v.erp.balance)} ${v.erp.currency}` }]} />
+        <ErpInvoiceTable title="Saldadas en el ERP sin pago o recibo" note="Probablemente anuladas con nota crédito o cruzadas en un comprobante contable: no se marcan como pagadas." rows={review.paidNoDate}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Monto", num: true, value: (v) => fmt$(v.amt) }]} />
+        <ErpInvoiceTable title="Monto distinto al del ERP (USD)" rows={review.amountDiff}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Cashflow", num: true, value: (v) => fmt$(v.amt) }, { label: "ERP", num: true, value: (v) => fmt$(v.erp.total) }, { label: "Diferencia", num: true, value: (v) => fmt$(v.erp.total - v.amt) }]} />
+        <ErpInvoiceTable title="Fecha de pago distinta a la del ERP" note="Se conserva la fecha marcada en el Cashflow." rows={dateDiff}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Cashflow", value: (v) => fmtD(v.adate) }, { label: "ERP", value: (v) => fmtD(v.erp.paidDate) }]} />
+        <ErpInvoiceTable title="Facturas del ERP que no están en el Cashflow (desde 2026)" rows={review.notInCashflow}
+          columns={[{ label: "Entidad", value: (e) => entityName(e.entity_id) }, { label: "Número", value: (e) => e.number }, { label: "Cliente", value: (e) => e.customer || "—" }, { label: "Fecha", value: (e) => fmtD(e.issue_date) }, { label: "Total", num: true, value: (e) => `${fmtLocal(e.total)} ${e.currency}` }, { label: "Saldo", num: true, value: (e) => fmtLocal(e.balance) }]} />
+        <ErpInvoiceTable title="Facturas de Celes US y Biai con número que no aparecen en el ERP" rows={review.unmatched}
+          columns={[{ label: "Factura", value: (v) => v.inv }, { label: "Cliente", value: (v) => v.client }, { label: "Monto", num: true, value: (v) => fmt$(v.amt) }, { label: "Fecha factura", value: (v) => fmtD(v.idate) }, { label: "Pagada", value: (v) => (v.paid ? fmtD(v.adate) : "No") }]} />
       </Card>
     </div>
   );
@@ -1722,6 +1952,7 @@ const NAV = [
   { id: "outflows", label: "Outflow Schedule", icon: "▽" },
   { id: "deferred", label: "Deferred Income", icon: "◔" },
   { id: "aging", label: "AR Aging", icon: "◷" },
+  { id: "accounting", label: "Contabilidad (ERP)", icon: "⇄" },
   { id: "assumptions", label: "Assumptions", icon: "⚙" },
 ];
 
@@ -1798,7 +2029,10 @@ export default function App() {
   // Views receive this instead of setState, so view-only members cannot change data.
   const editState = cashflowEditable ? setState : () => {};
 
-  const M = useModel(state);
+  // Accounting actuals (QuickBooks, Siigo, Financials) synced by the Netlify functions; read-only here.
+  const erpData = useErpData(canView(member, "cashflow"));
+  const erpModel = useMemo(() => (erpData.actuals ? { actuals: erpData.actuals, invoices: erpData.invoices } : null), [erpData.actuals, erpData.invoices]);
+  const M = useModel(state, erpModel);
 
   const badges = {
     invoices: M.kpi.overdueCount ? { n: M.kpi.overdueCount, c: T.red } : null,
@@ -1808,7 +2042,7 @@ export default function App() {
   const titles = {
     dashboard: "Cash Flow Dashboard", reports: "Reports", investments: "Investment", clients: "Master Clients", invoices: "Invoice Schedule",
     weekly: "Weekly Cash Flow", monthly: "Monthly Summary", outflows: "Outflow Schedule — Operating Budget",
-    deferred: "Deferred Income", aging: "Accounts Receivable Aging", assumptions: "Assumptions & Settings",
+    deferred: "Deferred Income", aging: "Accounts Receivable Aging", accounting: "Contabilidad (ERP)", assumptions: "Assumptions & Settings",
   };
 
   const moduleCards = [
@@ -1931,7 +2165,8 @@ export default function App() {
         <div className="cashflow-sidebar-footer" style={{ padding: "13px 16px", borderTop: `1px solid ${T.line}`, fontSize: 11, color: T.sideInk }}>
           <div>As of <b style={{ color: T.ink }}>{fmtD(M.today)}</b></div>
           <div style={{ marginTop: 5, color: saved ? T.green : T.sub }}>{!cashflowEditable ? "◐ View only — shared data" : saved ? "● Synced — shared data" : "○ Not syncing (in-memory)"}</div>
-          <button onClick={loadShared}
+          {M.useErp && M.lastAnchor && <div style={{ marginTop: 5 }} title="Saldo ajustado a los bancos de la contabilidad">⇄ Bancos contables a {monthLabel(M.lastAnchor)}</div>}
+          <button onClick={() => { loadShared(); erpData.reload(); }}
             style={{ marginTop: 9, width: "100%", background: "#FFFFFF", border: `1px solid ${T.line}`, color: T.ink, borderRadius: 6, padding: "7px 8px", fontSize: 11.5, fontWeight: 600, cursor: "pointer" }}>
             ⟳ Sync latest changes
           </button>
@@ -1967,6 +2202,7 @@ export default function App() {
           {view === "outflows" && <OutflowsView state={state} setState={editState} M={M} />}
           {view === "deferred" && <DeferredView M={M} />}
           {view === "aging" && <ArAgingView M={M} />}
+          {view === "accounting" && <AccountingView erp={erpData} M={M} state={state} setState={editState} />}
           {view === "assumptions" && <AssumptionsView state={state} setState={editState} resetAll={resetAll} saved={saved} />}
         </ReadOnlyContext.Provider>
       </div>

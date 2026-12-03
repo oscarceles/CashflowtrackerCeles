@@ -5,6 +5,15 @@
 [functions]
   directory = "netlify/functions"
 
+# Cashflow ← accounting sync. Bundled with esbuild because they import the ERP importer from src/ (ES modules).
+[functions."cashflow-erp-sync"]
+  node_bundler = "esbuild"
+
+# Every day at 11:00 UTC (6:00 a. m. in Colombia). Scheduled functions cannot be called by URL in production.
+[functions."cashflow-erp-daily"]
+  node_bundler = "esbuild"
+  schedule = "0 11 * * *"
+
 # Security headers for every response. The CSP only allows this site and the
 # project's Supabase API (auth, database, storage signed URLs), datos.gov.co
 # (official TRM for Financials > Tasas), plus Google

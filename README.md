@@ -3,7 +3,8 @@
 App web construida a partir de `Celes_CashFlow_Tracker_v3.xlsx`. La portada organiza
 el producto en los modulos Cashflow, Board y People. Cashflow contiene Dashboard,
 Reports, Investment, Master Clients, Invoice Schedule, Weekly/Monthly Cash Flow,
-Outflow Schedule, Deferred Income, AR Aging y Assumptions. Board
+Outflow Schedule, Deferred Income, AR Aging, Contabilidad (ERP: datos de QuickBooks,
+Siigo y Financials sincronizados a diario) y Assumptions. Board
 contiene Legal Docs Series A (lector PDF privado), Series A Tasks (con adjuntos
 privados), Local entities, Consolidated Data (Financials y KPIs) y Cap Table; People tiene directorio de personas, reportes de nómina, payroll mes a mes y cálculo de la próxima nómina (con liquidaciones y archivo para Deel); Administración
 (solo Super Admin) gestiona miembros, roles y acceso por módulo. Los calculos se
@@ -25,6 +26,8 @@ src/People.jsx        → módulo People (reportes, payroll mensual, cálculo de
 src/PeopleDirectory.jsx → directorio de personas (fichas, datos sensibles, stock options)
 src/Consolidation.jsx → herramienta de consolidación mensual (Board → Consolidated Data → Financials)
 src/consolidationEngine.js → cálculos de la consolidación (conversión, CTA, eliminaciones, validaciones)
+src/erpActuals.js     → Cashflow ← contabilidad: cifras por mes y entidad, anclas de caja y cobros (puro, lo usa también el servidor)
+src/cashflowErpData.js → lectura de las tablas cashflow_erp_* y botón «Sincronizar ahora»
 src/BoardKpis.jsx     → KPIs de MRR y ARR desde la consolidación
 src/BoardEntities.jsx → documentos de cada entidad local
 src/PdfReader.jsx     → lector PDF integrado (PDF.js)
@@ -35,7 +38,9 @@ supabase/board.sql    → Board: cap table, documentos de entidades locales y co
 supabase/people.sql   → tablas, reglas y cierre de nómina del módulo People (los datos salariales no van al repo)
 supabase/security-hardening.sql → roles de miembros, RLS por rol/módulo + hook que bloquea registros fuera de la lista (correr después de schema.sql)
 netlify.toml          → build, funciones y headers de seguridad (CSP, HSTS, anti-iframe)
-netlify/functions/    → funciones server-side: Board (documentos Series A, tareas/adjuntos y tasas FIX de Banxico) e invitación por correo de miembros
+supabase/cashflow-erp.sql → tablas cashflow_erp_* con los datos contables del Cashflow (solo escriben las funciones)
+netlify/functions/    → funciones server-side: Board (documentos Series A, tareas/adjuntos, tasas FIX de Banxico, conexiones ERP), sincronización contable del Cashflow (botón y diaria programada) e invitación por correo de miembros
+netlify/lib/          → código compartido de las funciones: clientes de Siigo y QuickBooks (erp.cjs) y la sincronización del Cashflow (cashflowSync.mjs)
 scripts/deploy-production.mjs → deploy a producción con las credenciales server-side de Board
 ```
 

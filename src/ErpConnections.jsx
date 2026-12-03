@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { supabase } from "./supabaseClient";
 import { readSpreadsheet } from "./sheetReader";
-import { applyMapping, defaultChart, parseErpExport } from "./erpImport";
+import { alignCodes, applyMapping, defaultChart, parseErpExport } from "./erpImport";
 import { importToValues, prepareImport } from "./ConsolidationImport";
 
 const fmt = (n, decimals = 2) => (Number.isFinite(n) ? n : 0).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
@@ -31,24 +31,6 @@ async function readFetchedFiles(files, periodId) {
     parsed.push(parseErpExport(sheets, f.fileName, { periodId }));
   }
   return parsed;
-}
-
-// The QuickBooks API names report groups with other capitalization than its Excel export and ends them with ":"
-// ("Non-current liabilities:" vs "Non-current Liabilities"). Codes that only differ in that are the same account.
-const codeKey = (code) => String(code || "").toLowerCase().replace(/[’`]/g, "'").replace(/:(?=\s*(›|$))/g, "").replace(/\s+/g, " ").trim();
-
-/** Renames fetched account codes (and groups) to the codes already known for the entity, so comparison and saved mappings line up. */
-function alignCodes(imp, knownCodes, knownGroups) {
-  const index = (list) => { const m = new Map(); for (const c of list) if (c && !m.has(codeKey(c))) m.set(codeKey(c), c); return m; };
-  const codes = index(knownCodes), groups = index(knownGroups);
-  return {
-    ...imp,
-    accounts: imp.accounts.map((a) => ({
-      ...a,
-      code: codes.get(codeKey(a.code)) || a.code,
-      ...(a.group ? { group: groups.get(codeKey(a.group)) || a.group } : {}),
-    })),
-  };
 }
 
 /** Leaf accounts whose balance differs between the ERP report and the import already loaded for the month. */
