@@ -21,6 +21,7 @@ import KpisView from "./BoardKpis";
 import "./board.css";
 import { ERP_ENTITIES, SOURCE_LABELS, applyErpPayments, modelActuals, paymentReview } from "./erpActuals";
 import { runErpSync, useErpData } from "./cashflowErpData";
+import { buildOutflows2027 } from "./outflows2027";
 
 // True when the signed-in member can only view the current module.
 const ReadOnlyContext = React.createContext(false);
@@ -140,7 +141,7 @@ const STATUS_STYLE = {
 function useModel(state, erp) {
   const { clients, invoices, outflows, assumptions } = state;
   const investments = state.investments || [];
-  return useMemo(() => computeModel(state, erp), [clients, invoices, outflows, assumptions, investments, erp]);
+  return useMemo(() => computeModel(state, erp), [clients, invoices, outflows, state.outflows2027, assumptions, investments, erp]);
 }
 
 export function computeModel(state, erp) {
@@ -161,7 +162,10 @@ export function computeModel(state, erp) {
     const outflowByMonth = {};
     ALL_MONTHS.forEach((mk, idx) => {
       const mi = idx % 12; const is27 = idx >= 12;
-      budgetByMonth[mk] = areas.reduce((s, a) => s + (outflows[a][mi] || 0) * (is27 ? 1 + esc : 1), 0);
+      // 2027: the Outflow Schedule 2027 table when it exists (payroll + rest of expenses), else 2026 × (1 + escalation).
+      budgetByMonth[mk] = areas.reduce((s, a) => s + (is27
+        ? (state.outflows2027?.[a] ? Number(state.outflows2027[a][mi]) || 0 : (outflows[a][mi] || 0) * (1 + esc))
+        : (outflows[a][mi] || 0)), 0);
       outflowByMonth[mk] = actual.outflows[mk] ?? budgetByMonth[mk];
     });
     // Bank balance in the books at each anchored month end resets the balances from the next day on.
@@ -1050,17 +1054,44 @@ function OutflowsView({ state, setState, M }) {
     setState((s) => ({ ...s, outflows: { ...s.outflows, [area]: s.outflows[area].map((v, i) => (i === mi ? val : v)) } }));
   const totals26 = areas.map((a) => state.outflows[a].reduce((s, v) => s + v, 0));
   const colTotals = Array.from({ length: 12 }, (_, i) => areas.reduce((s, a) => s + state.outflows[a][i], 0));
+  // 2027: stored table (from payroll) or, until it is calculated, 2026 × (1 + escalation).
+  const has27 = Boolean(state.outflows2027);
+  const row27 = (a) => (state.outflows2027?.[a] || state.outflows[a].map((v) => Math.round(v * (1 + esc)))).map((v) => Number(v) || 0);
+  const totals27 = areas.map((a) => row27(a).reduce((s, v) => s + v, 0));
+  const colTotals27 = Array.from({ length: 12 }, (_, i) => areas.reduce((s, a) => s + row27(a)[i], 0));
+  const setCell27 = (area, mi, val) => setState((s) => {
+    const base = s.outflows2027 || Object.fromEntries(Object.keys(s.outflows).map((a) => [a, s.outflows[a].map((v) => Math.round(v * (1 + s.assumptions.escalation)))]));
+    return { ...s, outflows2027: { ...base, [area]: (base[area] || Array(12).fill(0)).map((v, i) => (i === mi ? val : v)) } };
+  });
+  const [payrollPeriod, setPayrollPeriod] = useState("2026-11");
+  const [calc, setCalc] = useState({ busy: false, error: null });
+  const meta = state.outflows2027Meta;
+  const calculate27 = async () => {
+    if (has27 && !window.confirm("¿Reemplazar la tabla 2027 actual (incluidos los cambios hechos a mano) por el cálculo desde el payroll?")) return;
+    setCalc({ busy: true, error: null });
+    try {
+      const { data, error } = await supabase.from("payroll_lines").select("period_id,area,total").gte("period_id", "2026-01").lte("period_id", "2026-12").limit(5000);
+      if (error) throw error;
+      if (!data?.length || !data.some((l) => l.period_id === payrollPeriod)) throw new Error(`No se encontró el payroll de ${monthLabel(payrollPeriod)}. Se necesita acceso de lectura a People.`);
+      const r = buildOutflows2027({ lines: data, outflows: state.outflows, payrollPeriod, growth: esc });
+      setState((s) => ({
+        ...s, outflows2027: r.table,
+        outflows2027Meta: { payrollPeriod, growth: esc, calculatedAt: new Date().toISOString(), detail: Object.fromEntries(Object.entries(r.detail).map(([a, d]) => [a, { payroll: Math.round(d.payroll), rest: Math.round(d.rest), restMonthly: Math.round(d.restMonthly), clipped: d.clipped }])) },
+      }));
+      setCalc({ busy: false, error: null });
+    } catch (e) { setCalc({ busy: false, error: e.message || String(e) }); }
+  };
   return (
     <div>
       <div style={{ fontSize: 13, color: T.sub, marginBottom: 12 }}>
-        Edit any 2026 monthly cell — everything recalculates instantly. 2027 = 2026 × (1 + <b>{pct(esc)}</b> escalation, set in Assumptions).
+        Edit any 2026 monthly cell — everything recalculates instantly. 2027 is the table below{has27 ? "" : ` (until it is calculated from payroll: 2026 × (1 + ${pct(esc)}))`}.
       </div>
       <Card style={{ padding: 0, overflow: "auto" }}>
         <table style={{ borderCollapse: "collapse", width: "100%" }}>
           <thead><tr>
             <th style={th}>Area</th>
             {MONTHS_SHORT.map((m) => <th key={m} style={thN}>{m} '26</th>)}
-            <th style={thN}>2026 total</th><th style={thN}>2027 (esc.)</th>
+            <th style={thN}>2026 total</th><th style={thN}>2027 total</th>
           </tr></thead>
           <tbody>
             {areas.map((a, ai) => (
@@ -1073,18 +1104,84 @@ function OutflowsView({ state, setState, M }) {
                   </td>
                 ))}
                 <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(totals26[ai])}</td>
-                <td style={{ ...tdN, color: T.sub }}>{fmt$(totals26[ai] * (1 + esc))}</td>
+                <td style={{ ...tdN, color: T.sub }}>{fmt$(totals27[ai])}</td>
               </tr>
             ))}
             <tr style={{ background: T.grayBg }}>
               <td style={{ ...td, fontWeight: 800 }}>Total</td>
               {colTotals.map((v, i) => <td key={i} style={{ ...tdN, fontWeight: 700 }}>{fmtK(v)}</td>)}
               <td style={{ ...tdN, fontWeight: 800 }}>{fmt$(colTotals.reduce((s, v) => s + v, 0))}</td>
-              <td style={{ ...tdN, fontWeight: 800 }}>{fmt$(colTotals.reduce((s, v) => s + v, 0) * (1 + esc))}</td>
+              <td style={{ ...tdN, fontWeight: 800 }}>{fmt$(colTotals27.reduce((s, v) => s + v, 0))}</td>
             </tr>
           </tbody>
         </table>
       </Card>
+
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap", margin: "24px 0 10px" }}>
+        <div style={{ maxWidth: 760 }}>
+          <div style={{ fontWeight: 700, fontSize: 15, color: T.ink }}>Proyección 2027</div>
+          <div style={{ fontSize: 13, color: T.sub, marginTop: 4, lineHeight: 1.6 }}>
+            Cada área = payroll de {monthLabel(meta?.payrollPeriod || payrollPeriod)} (People, total con Deel y novedades) + el resto de sus gastos de 2026
+            (egresos 2026 del área − payroll 2026 del área, promedio mensual) aumentado {pct(meta?.growth ?? esc)} (escalación de Assumptions). Las celdas se pueden editar.
+            {!has27 && <b> Aún no se ha calculado: se muestra 2026 × (1 + {pct(esc)}).</b>}
+            {meta?.calculatedAt && <> Calculado el {new Date(meta.calculatedAt).toLocaleDateString("es-CO", { dateStyle: "medium" })}.</>}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          {!readOnly && (
+            <select value={payrollPeriod} onChange={(e) => setPayrollPeriod(e.target.value)} style={{ ...inputStyle, width: "auto" }} title="Payroll que se repite cada mes de 2027">
+              {ALL_MONTHS.slice(0, 12).map((mk) => <option key={mk} value={mk}>Payroll {monthLabel(mk)}</option>)}
+            </select>
+          )}
+          <Btn edit onClick={calculate27} disabled={calc.busy}>{calc.busy ? "Calculando…" : "Calcular 2027 desde payroll"}</Btn>
+        </div>
+      </div>
+      {calc.error && <div style={{ color: T.red, fontSize: 13, marginBottom: 8 }}>{calc.error}</div>}
+      <Card style={{ padding: 0, overflow: "auto" }}>
+        <table style={{ borderCollapse: "collapse", width: "100%" }}>
+          <thead><tr>
+            <th style={th}>Area</th>
+            {has27 && meta?.detail && <><th style={thN}>Payroll/mes</th><th style={thN}>Resto/mes</th></>}
+            {MONTHS_SHORT.map((m) => <th key={m} style={thN}>{m} '27</th>)}
+            <th style={thN}>2027 total</th>
+          </tr></thead>
+          <tbody>
+            {areas.map((a, ai) => {
+              const d = has27 ? meta?.detail?.[a] : null;
+              return (
+                <tr key={a}>
+                  <td style={{ ...td, fontWeight: 600 }}>{a}</td>
+                  {has27 && meta?.detail && <>
+                    <td style={{ ...tdN, color: T.sub }}>{d ? fmt$(d.payroll) : "—"}</td>
+                    <td style={{ ...tdN, color: T.sub }} title={d?.clipped ? `En 2026 el payroll del área superó sus egresos (${fmt$(d.rest)}): resto = 0` : undefined}>{d ? <>{fmt$(d.restMonthly)}{d.clipped && <span style={{ color: T.amber }}> *</span>}</> : "—"}</td>
+                  </>}
+                  {row27(a).map((v, mi) => (
+                    <td key={mi} style={{ ...tdN, padding: 3 }}>
+                      <input type="number" value={v} disabled={readOnly} onChange={(e) => setCell27(a, mi, +e.target.value || 0)}
+                        style={{ ...inputStyle, width: 78, textAlign: "right", fontFamily: T.mono, fontSize: 12, padding: "4px 6px", background: has27 ? "#FFFDF2" : T.grayBg }} />
+                    </td>
+                  ))}
+                  <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(totals27[ai])}</td>
+                </tr>
+              );
+            })}
+            <tr style={{ background: T.grayBg }}>
+              <td style={{ ...td, fontWeight: 800 }}>Total</td>
+              {has27 && meta?.detail && <>
+                <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(areas.reduce((s, a) => s + (meta.detail[a]?.payroll || 0), 0))}</td>
+                <td style={{ ...tdN, fontWeight: 700 }}>{fmt$(areas.reduce((s, a) => s + (meta.detail[a]?.restMonthly || 0), 0))}</td>
+              </>}
+              {colTotals27.map((v, i) => <td key={i} style={{ ...tdN, fontWeight: 700 }}>{fmtK(v)}</td>)}
+              <td style={{ ...tdN, fontWeight: 800 }}>{fmt$(colTotals27.reduce((s, v) => s + v, 0))}</td>
+            </tr>
+          </tbody>
+        </table>
+      </Card>
+      {has27 && meta?.detail && areas.some((a) => meta.detail[a]?.clipped) && (
+        <div style={{ fontSize: 12, color: T.sub, marginTop: 8 }}>
+          <span style={{ color: T.amber }}>*</span> En {areas.filter((a) => meta.detail[a]?.clipped).join(" y ")} el payroll de 2026 superó los egresos registrados del área, así que el resto de gastos queda en 0 y 2027 es solo el payroll.
+        </div>
+      )}
     </div>
   );
 }
