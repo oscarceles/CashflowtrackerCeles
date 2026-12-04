@@ -244,12 +244,16 @@ export function buildActuals({ rows = [], fx = [] } = {}) {
   };
 
   const groupRow = (mk) => byKey.get(`group|${mk}`) || null;
-  /** Group (consolidated) month in USD: from the Financials history when present, else the sum of the three entities. */
+  /**
+   * Group (consolidated) month in USD: from the Financials history when present, else the sum of the entities that
+   * have the month loaded (complete = all three; a partial month, e.g. without Xeles, sums the ones available).
+   */
   const groupMonth = (mk) => {
     const entities = Object.fromEntries(ERP_ENTITIES.map((e) => [e.id, entityMonth(e.id, mk)]));
     const list = Object.values(entities);
     const all = list.every(Boolean);
-    const sum = (key) => (all && list.every((m) => m[key] != null) ? r2(list.reduce((s, m) => s + m[key], 0)) : null);
+    const loaded = list.filter(Boolean);
+    const sum = (key) => (loaded.length && loaded.every((m) => m[key] != null) ? r2(loaded.reduce((s, m) => s + m[key], 0)) : null);
     const h = groupRow(mk);
     if (h) {
       const pl = h.pl?.month;
@@ -264,12 +268,13 @@ export function buildActuals({ rows = [], fx = [] } = {}) {
     }
     const cashUsd = sum("cashUsd"), revenueUsd = sum("revenueUsd"), opsUsd = sum("opsUsd"), capexUsd = sum("capexUsd");
     return {
-      mk, source: all ? "entities" : list.some(Boolean) ? "partial" : null, entities,
+      mk, source: all ? "entities" : loaded.length ? "partial" : null, entities,
       cashUsd, revenueUsd, opsUsd, capexUsd,
       outflowUsd: opsUsd == null ? null : r2(opsUsd + (capexUsd || 0)),
       capexIncluded: capexUsd != null,
-      provisional: list.some((m) => m?.fxProvisional),
+      provisional: loaded.some((m) => m.fxProvisional),
       complete: all,
+      missing: ERP_ENTITIES.filter((e) => !entities[e.id]).map((e) => e.id),
     };
   };
 
@@ -279,7 +284,8 @@ export function buildActuals({ rows = [], fx = [] } = {}) {
 }
 
 /**
- * Months whose actuals replace the model: only finished months (month end before today) with the group figure.
+ * Months whose actuals replace the model: only finished months (month end before today) with the group figure,
+ * complete or partial (a partial month uses the entities available; the view flags the missing ones).
  * anchors: bank balance at month end (USD); outflows: accounting outflows of the month (USD), only when they
  * include the capitalized investment (without it they leave out the capitalized payroll and understate the outflows).
  */

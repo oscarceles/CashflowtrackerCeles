@@ -137,7 +137,8 @@ const STATUS_STYLE = {
 
 // erp: accounting actuals loaded from cashflow_erp_* (src/CashflowErp.jsx). With assumptions.useErp (on by default):
 // invoices collected in the ERP count as paid, finished months use the accounting outflows, and the balances are
-// reset to the bank balance in the books at the end of each finished month that has it for the whole group.
+// reset to the bank balance in the books at the end of each finished month that has it (the entities loaded, even
+// when one is missing; the Contabilidad view flags it).
 function useModel(state, erp) {
   const { clients, invoices, outflows, assumptions } = state;
   const investments = state.investments || [];
@@ -1338,7 +1339,7 @@ function AccountingView({ erp, M, state, setState }) {
             <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>
               Celes US desde <b>QuickBooks Online</b> y Biai desde <b>Siigo Nube</b> por API; Xeles (CONTPAQi, sin API) y los meses ya cargados de todas las entidades desde <b>Board → Financials</b>.
               Se sincroniza solo cada día (6:00 a. m. Colombia) y con el botón. Con la opción activa, las facturas cobradas en el ERP cuentan como pagadas,
-              los meses terminados usan los egresos contables cuando incluyen la inversión capitalizada (CAPEX) y el saldo se ajusta a los bancos de la contabilidad al cierre de cada mes que los tenga para las tres entidades.
+              los meses terminados usan los egresos contables cuando incluyen la inversión capitalizada (CAPEX) y el saldo se ajusta a los bancos de la contabilidad al cierre de cada mes. Si a un mes le falta una entidad (p. ej. Xeles), se usa lo que hay de las demás y la fila lo marca con «Falta …».
             </div>
             <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13, marginTop: 10, color: T.ink }}>
               <input type="checkbox" checked={useErp} disabled={readOnly} onChange={(e) => setState((s) => ({ ...s, assumptions: { ...s.assumptions, useErp: e.target.checked } }))} />
@@ -1393,7 +1394,7 @@ function AccountingView({ erp, M, state, setState }) {
                     <td style={tdN}>{a?.capexUsd != null ? fmt$(a.capexUsd) : a?.outflowUsd != null ? <span style={{ color: T.sub }} title="Sin balance del mes anterior para todas las entidades">n/d</span> : "—"}</td>
                     <td style={{ ...tdN, fontWeight: 700 }}>{a?.outflowUsd != null ? fmt$(a.outflowUsd) : "—"}</td>
                     <td style={{ ...tdN, color: T.sub }}>{fmt$(M.budgetByMonth[mk])}</td>
-                    <td style={{ ...td, fontSize: 12, color: used.length ? T.green : T.sub }}>{used.length ? `✓ ${used.join(" y ")}` : mk >= currentMonth ? "mes en curso" : "—"}</td>
+                    <td style={{ ...td, fontSize: 12, color: used.length ? T.green : T.sub }}>{used.length ? `✓ ${used.join(" y ")}${a && !a.complete ? ` (sin ${missingEntities.join(", ")})` : ""}` : mk >= currentMonth ? "mes en curso" : "—"}</td>
                   </tr>
                   {open[mk] && a && ERP_ENTITIES.map((e) => {
                     const x = a.entities[e.id];
