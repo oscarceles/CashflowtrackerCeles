@@ -1,5 +1,5 @@
-// Cashflow → Contabilidad (ERP) → «Documentos contables de Xeles»: upload (or delete) a CONTPAQi balanza, auxiliar,
-// estado de posición financiera, libro diario or pólizas for a month. Needs edit access to Cashflow. Bundled with
+// Board → Financials → «Documentos Xeles»: upload (or delete) a CONTPAQi balanza, auxiliar, estado de posición
+// financiera, libro diario or pólizas for a month. Needs edit access to Board. Bundled with
 // esbuild (netlify.toml) because it imports the importer from src/.
 
 import erp from "../lib/erp.cjs";
@@ -17,7 +17,7 @@ export const handler = async (event) => {
   try {
     const auth = await authenticate(event, db, anonKey, url);
     if (auth.error) return auth.error;
-    if (moduleAccess(auth.member, "cashflow") !== "edit") return jsonResponse(403, { error: "Se necesita acceso de edición a Cashflow para subir documentos contables." });
+    if (moduleAccess(auth.member, "board") !== "edit") return jsonResponse(403, { error: "Se necesita acceso de edición a Board para subir documentos contables." });
     body = readBody(event);
     const ctx = await loadContext(db);
     if (body.action === "upload") return jsonResponse(200, await uploadDocument(db, ctx, body, auth.email));

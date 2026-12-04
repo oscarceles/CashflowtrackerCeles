@@ -1,7 +1,8 @@
--- Cashflow → Contabilidad (ERP) → accounting documents uploaded for the entities without an ERP API (Xeles, CONTPAQi):
--- balanza, auxiliar, estado de posición financiera, libro diario and pólizas (src/contpaqDocs.js).
--- Written only by the Netlify function cashflow-erp-documents with the service role; members with at least view
--- access to Cashflow read them. Run after cashflow-erp.sql. Idempotent.
+-- Board → Financials → «Documentos Xeles»: accounting documents uploaded for the entities without an ERP API (Xeles,
+-- CONTPAQi): balanza, auxiliar, estado de posición financiera, libro diario and pólizas (src/contpaqDocs.js).
+-- Written only by the Netlify function cashflow-erp-documents with the service role (Board editors); members with at
+-- least view access to Board read them. The month figures they give (cashflow_erp_months) stay readable in Cashflow.
+-- Run after cashflow-erp.sql. Idempotent.
 
 -- Month figures taken from an uploaded document (balanza › auxiliar › posición) are stored with source 'upload'.
 alter table public.cashflow_erp_months drop constraint if exists cashflow_erp_months_source_check;
@@ -24,8 +25,9 @@ create table if not exists public.cashflow_erp_documents (
 
 alter table public.cashflow_erp_documents enable row level security;
 drop policy if exists "Cashflow viewers read ERP documents" on public.cashflow_erp_documents;
-create policy "Cashflow viewers read ERP documents" on public.cashflow_erp_documents for select to authenticated
-  using (public.module_access('cashflow') is not null);
+drop policy if exists "Board viewers read ERP documents" on public.cashflow_erp_documents;
+create policy "Board viewers read ERP documents" on public.cashflow_erp_documents for select to authenticated
+  using (public.module_access('board') is not null);
 
 revoke all on table public.cashflow_erp_documents from anon;
 revoke insert, update, delete, truncate on table public.cashflow_erp_documents from authenticated;

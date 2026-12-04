@@ -10,6 +10,7 @@ import { lineLabel } from "./erpImport";
 import { fetchTrmMonth } from "./banrepRates";
 import { fetchFixMonth } from "./banxicoRates";
 import ErpConnectionsTab from "./ErpConnections";
+import ErpDocumentsTab from "./ErpDocuments";
 
 const MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const MONTH_NAMES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
@@ -618,6 +619,7 @@ function ResultsTab({ model, periods, entities, periodId }) {
 const TABS = [
   { id: "summary", label: "Resumen" }, { id: "alerts", label: "Alertas" }, { id: "fx", label: "Tasas" }, { id: "entities", label: "Entidades" },
   { id: "eliminations", label: "Eliminaciones" }, { id: "bs", label: "Balance" }, { id: "pl", label: "Resultados" },
+  { id: "docs", label: "Documentos Xeles" },
   { id: "erp", label: "Conexiones ERP (prueba)", editOnly: true },
 ];
 
@@ -760,7 +762,7 @@ export default function FinancialsTool({ editable }) {
       {period && (
         <>
           <nav className="cons-tabs" aria-label="Pasos de la consolidación">
-            {TABS.filter((t) => (!isHistory || ["summary", "bs", "pl"].includes(t.id)) && (!t.editOnly || editable)).map((t) => {
+            {TABS.filter((t) => (!isHistory || ["summary", "bs", "pl", "docs"].includes(t.id)) && (!t.editOnly || editable)).map((t) => {
               const c = t.id === "alerts" ? countBy(analysis.alerts) : null;
               return (
                 <button key={t.id} className={tab === t.id ? "is-active" : ""} onClick={() => setTab(t.id)}>
@@ -804,6 +806,7 @@ export default function FinancialsTool({ editable }) {
           {tab === "eliminations" && !isHistory && <EliminationsTab model={model} periodId={periodId} editable={canEdit} onSave={saveEntry} suggestion={analysis.eliminations} entities={entities} />}
           {tab === "bs" && <BalanceTab model={shown} periodId={periodId} entities={included} />}
           {tab === "pl" && <ResultsTab model={shown} periods={periods} entities={entities} periodId={periodId} />}
+          {tab === "docs" && <ErpDocumentsTab editable={editable} periodId={periodId} entities={entities} />}
           {tab === "erp" && editable && !isHistory && (
             <ErpConnectionsTab model={model} periodId={periodId} periodName={periodLabel(periodId)} entities={entities} maps={maps} editable={canEdit} member={member} onSave={saveEntry} />
           )}

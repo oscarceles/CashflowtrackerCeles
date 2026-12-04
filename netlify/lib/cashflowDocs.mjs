@@ -1,4 +1,4 @@
-// Cashflow → Contabilidad (ERP) → accounting documents uploaded for the entities without an ERP API (Xeles,
+// Board → Financials → «Documentos Xeles»: accounting documents uploaded for the entities without an ERP API (Xeles,
 // CONTPAQi): balanza, auxiliar, estado de posición financiera, libro diario and pólizas. Used by
 // netlify/functions/cashflow-erp-documents.mjs. Each file is read here with the same spreadsheet reader and importer
 // as Financials and stored in public.cashflow_erp_documents (one per entity, month and kind; a new upload replaces it).

@@ -14,7 +14,7 @@ async function selectAll(table, build) {
 
 /** Loads the stored actuals; { actuals, invoices, runs, loading, error, missing, reload }. */
 export function useErpData(enabled) {
-  const [data, setData] = useState({ actuals: null, invoices: [], runs: [], rows: [], docs: [], docsMissing: false });
+  const [data, setData] = useState({ actuals: null, invoices: [], runs: [], rows: [] });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -29,11 +29,7 @@ export function useErpData(enabled) {
         selectAll("cashflow_erp_invoices", (q) => q),
         selectAll("cashflow_erp_runs", (q) => q.order("started_at", { ascending: false }).limit(10)),
       ]);
-      // Uploaded CONTPAQi documents (list only; the detail is read on demand). A missing table only hides the section.
-      let docs = [], docsMissing = false;
-      try { docs = await selectAll("cashflow_erp_documents", (q) => q.select("entity_id,period_id,kind,file,summary,uploaded_by,uploaded_at").order("period_id", { ascending: false })); }
-      catch (e) { if (MISSING_TABLE.test(`${e?.message || ""} ${e?.code || ""}`)) docsMissing = true; else throw e; }
-      setData({ actuals: rows.length ? buildActuals({ rows, fx }) : null, invoices, runs, rows, docs, docsMissing });
+      setData({ actuals: rows.length ? buildActuals({ rows, fx }) : null, invoices, runs, rows });
       setMissing(false);
     } catch (e) {
       const text = `${e?.message || ""} ${e?.code || ""}`;
@@ -96,6 +92,7 @@ const toBase64 = async (file) => {
   return btoa(bin);
 };
 
+// Board → Financials → «Documentos Xeles» (src/ErpDocuments.jsx).
 /** Uploads a CONTPAQi document of an entity's month (the server reads it and recomputes the month figures). */
 export async function uploadErpDocument({ entityId, periodId, kind, files }) {
   const list = [];

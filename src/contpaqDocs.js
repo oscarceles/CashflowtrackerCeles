@@ -1,5 +1,6 @@
 // Accounting documents of the entities without an ERP API (Xeles, CONTPAQi), uploaded month by month in
-// Cashflow → Contabilidad (ERP). Pure functions, no I/O: the Netlify function cashflow-erp-documents.mjs reads
+// Board → Financials → «Documentos Xeles» (src/ErpDocuments.jsx); balanza › auxiliar › posición feed Cashflow.
+// Pure functions, no I/O: the Netlify function cashflow-erp-documents.mjs reads
 // the files with them and stores the result in public.cashflow_erp_documents; the browser shows it.
 //
 // Kinds:
