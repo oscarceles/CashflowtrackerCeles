@@ -60,35 +60,52 @@ function importOf(ctx, entity, periodId, kind, files, by) {
  * Balance General al 31/Ene/2026"), optionally with an income statement with one column per month (ER 12 periodos).
  * Returns one stored import per month found, with its figures.
  */
-export function positionMonths(ctx, entity, read, by) {
+export function positionMonths(ctx, entity, read, by, { until = new Date().toISOString().slice(0, 7) } = {}) {
   const bsByMonth = new Map();
-  const plSheets = [];
+  const plByMonth = new Map();
+  const pad = (n) => String(n).padStart(2, "0");
+  // Year of a sheet with month columns: its header dates, else a year written in the title or the sheet name.
+  const yearOf = (p, sheet) => +(p.meta?.to || p.meta?.from || "").slice(0, 4)
+    || +((sheet.rows || []).slice(0, 8).flat().concat(sheet.name).map((c) => String(c ?? "").match(/\b20\d{2}\b/)?.[0]).find(Boolean) || 0)
+    || +until.slice(0, 4);
   for (const f of read) {
     for (const sheet of f.sheets) {
       let p;
       try { p = parseErpExport([sheet], f.name); } catch { continue; }
       if (p.format !== "statement") continue;
-      if (p.kind === "pl" && p.columns?.length) plSheets.push({ f, sheet, to: p.meta?.to || null });
-      else if (p.kind !== "pl" && p.meta?.to) {
-        const periodId = p.meta.to.slice(0, 7);
-        if (p.meta.to === lastDayOf(periodId) && !bsByMonth.has(periodId)) bsByMonth.set(periodId, { f, sheet });
+      // A sheet with one column per month (accumulated) gives every month up to the last one with data;
+      // a sheet without columns is the month of its date ("Balance General al 31/Ene/2026").
+      let months = [];
+      if (p.columns?.length) { const y = yearOf(p, sheet); months = p.columns.map((m) => `${y}-${pad(m)}`); }
+      else if (p.meta?.to && p.meta.to === lastDayOf(p.meta.to.slice(0, 7))) months = [p.meta.to.slice(0, 7)];
+      for (const periodId of months) {
+        if (periodId > until) continue;
+        let q;
+        try { q = parseErpExport([sheet], f.name, { periodId }); } catch { continue; }
+        if (q.kind === "pl") {
+          const m = +periodId.slice(5);
+          if (!plByMonth.has(periodId) && q.accounts.some((a) => Math.abs(a.months?.[m] ?? 0) > 0.005 || (!a.months && Math.abs(a.balance) > 0.005))) plByMonth.set(periodId, q);
+        } else if (!bsByMonth.has(periodId) && q.accounts.some((a) => a.leaf && Math.abs(a.balance) > 0.005)) bsByMonth.set(periodId, q);
       }
     }
   }
-  if (!bsByMonth.size) throw new ErpError(400, "No se encontró ninguna hoja de posición financiera con fecha de cierre de mes («Balance General al 31/Ene/2026»). Exporta desde CONTPAQi el estado de posición financiera con una hoja por mes.");
+  if (!bsByMonth.size) throw new ErpError(400, "No se encontró ningún mes con posición financiera: el archivo debe traer una hoja por mes («Balance General al 31/Ene/2026») o una columna por mes con saldos.");
   const loaded = ctx.lastImport[entity.id];
   const chart = loaded?.chart || defaultChart(entity);
   const maps = ctx.mapsBy[entity.id] || {};
   const known = [...(loaded?.accounts || []).map((a) => a.code), ...Object.keys(maps)];
   const out = [];
-  for (const [periodId, b] of [...bsByMonth.entries()].sort()) {
-    const parsed = [parseErpExport([b.sheet], b.f.name, { periodId })];
-    // Income statement: the column of the month, from a sheet of the same year that reaches it.
-    const pl = plSheets.find((x) => (!x.to || (x.to.slice(0, 4) === periodId.slice(0, 4) && x.to.slice(0, 7) >= periodId)));
-    if (pl) { try { parsed.push(parseErpExport([pl.sheet], pl.f.name, { periodId })); } catch { /* month without a column */ } }
-    const imp = alignCodes(prepareImport(parsed, { periodId, chart, by }), known, (loaded?.accounts || []).map((a) => a.group));
-    out.push({ periodId, imp, r: rowFromImport(imp, maps, { entity, entities: ctx.entities, periodId }), withPl: parsed.length > 1 });
+  const skipped = [];
+  for (const [periodId, bs] of [...bsByMonth.entries()].sort()) {
+    try {
+      const parsed = [bs];
+      if (plByMonth.has(periodId)) parsed.push(plByMonth.get(periodId));
+      const imp = alignCodes(prepareImport(parsed, { periodId, chart, by }), known, (loaded?.accounts || []).map((a) => a.group));
+      out.push({ periodId, imp, r: rowFromImport(imp, maps, { entity, entities: ctx.entities, periodId }), withPl: parsed.length > 1 });
+    } catch (e) { skipped.push(`${periodId}: ${e.message}`); }
   }
+  if (!out.length) throw new ErpError(400, `No se pudo leer ningún mes: ${skipped[0]}`);
+  out.skipped = skipped;
   return out;
 }
 
@@ -127,7 +144,7 @@ export async function uploadDocument(db, ctx, { entityId, periodId, kind, files 
       await saveDocument(db, { entity_id: entityId, period_id: m.periodId, kind, file, summary, data: { import: m.imp }, uploaded_by: by, uploaded_at: now });
       result.push({ periodId: m.periodId, summary, figuresFrom: await recomputeFigures(db, ctx, entity, m.periodId, by) });
     }
-    return { entityId, kind, file, months: result };
+    return { entityId, kind, file, months: result, skipped: months.skipped || [] };
   }
 
   let summary, data;

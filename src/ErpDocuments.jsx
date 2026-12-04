@@ -222,7 +222,7 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
       if (def.allMonths) {
         const list = res.months || [];
         const withPl = list.filter((m) => m.summary?.withPl).length;
-        setMsg({ ok: true, text: `Posición financiera cargada para ${list.length} ${list.length === 1 ? "mes" : "meses"} (${list.map((m) => monthLabel(m.periodId)).join(", ")}).${withPl ? ` Con estado de resultados en ${withPl}.` : " Sin estado de resultados: dan bancos e inversión capitalizada; ingresos y egresos salen de la balanza, el auxiliar o Financials."}` });
+        setMsg({ ok: true, text: `Posición financiera cargada para ${list.length} ${list.length === 1 ? "mes" : "meses"} (${list.map((m) => monthLabel(m.periodId)).join(", ")}).${withPl ? ` Con estado de resultados en ${withPl}.` : " Sin estado de resultados: dan bancos e inversión capitalizada; ingresos y egresos salen de la balanza, el auxiliar o Financials."}${res.skipped?.length ? ` No se pudieron leer: ${res.skipped.join("; ")}.` : ""}` });
         clearFiles();
         await reload();
         if (list.length) { const last = list[list.length - 1].periodId; setPeriodId(last); setView({ period_id: last, kind }); }
