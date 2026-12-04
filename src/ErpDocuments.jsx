@@ -1,5 +1,5 @@
 // Board → Financials → «Documentos Xeles»: accounting documents of the entities without an ERP API (Xeles, CONTPAQi),
-// uploaded month by month: balanza, auxiliar, estado de posición financiera, libro diario and pólizas.
+// balanza and auxiliar per month, estado de posición financiera (one file with every month) and diario y pólizas.
 // Files are read on the server (netlify/functions/cashflow-erp-documents.mjs, src/contpaqDocs.js) and stored in
 // public.cashflow_erp_documents; balanza › auxiliar › posición also give Xeles's month figures in Cashflow.
 
@@ -27,7 +27,7 @@ const MISSING_TABLE = /cashflow_erp_documents|does not exist|schema cache|PGRST2
 const docKind = (id) => DOC_KINDS.find((k) => k.id === id);
 const docLine = (kind, s = {}) => {
   if (!s) return "";
-  if (kind === "diario" || kind === "polizas") return `${s.entries} pólizas · ${s.lines} líneas${s.unbalanced ? ` · ${s.unbalanced} descuadradas` : ""}`;
+  if (kind === "polizas") return `${s.entries} pólizas · ${s.lines} líneas${s.unbalanced ? ` · ${s.unbalanced} descuadradas` : ""}`;
   if (kind === "auxiliar") return `${s.leaves} cuentas · ${s.movementsInMonth ?? s.movements} mov. del mes`;
   return `${s.leaves} cuentas${Math.abs(s.trialDifference || 0) > 1 ? " · no cuadra" : ""}${s.unmapped ? ` · ${s.unmapped} sin asignar` : ""}`;
 };
@@ -64,7 +64,7 @@ function DocDetail({ doc, others, onClose }) {
   const s = doc.summary || {};
   const needle = norm(q);
   const match = (...vals) => !needle || vals.some((v) => norm(v).includes(needle));
-  const isEntries = doc.kind === "diario" || doc.kind === "polizas";
+  const isEntries = doc.kind === "polizas";
   const ledger = others.find((d) => d.kind === "balanza") || others.find((d) => d.kind === "auxiliar");
   const more = (n) => n > limit && <div style={{ marginTop: 8 }}><button className="people-secondary-button" onClick={() => setLimit((x) => x + 500)}>Mostrar más ({n - limit} restantes)</button></div>;
   const stats = { display: "flex", gap: 16, flexWrap: "wrap", fontSize: 13, margin: "4px 0 10px" };
@@ -136,6 +136,7 @@ function DocDetail({ doc, others, onClose }) {
           {s.cash != null && <div>Bancos: <b style={{ fontFamily: C.mono }}>{fmtMx(s.cash)}</b> MXN</div>}
           {s.unmapped > 0 && <div style={{ color: C.amber }} title="Cuentas sin línea sugerida ni asignada: no suman en las cifras del mes. Se asignan en la pestaña Entidades.">{s.unmapped} cuentas sin asignar</div>}
           {s.basis && !statement && <div style={{ color: C.sub }}>Resultados: {s.basis === "ytd" ? "acumulados del año" : "del mes"}</div>}
+          {statement && <div style={{ color: s.withPl ? C.green : C.sub }}>{s.withPl ? "✓ Con estado de resultados" : "Solo balance (sin estado de resultados)"}</div>}
         </div>
         <div style={box}>
           <table style={{ borderCollapse: "collapse", width: "100%" }}>
@@ -217,11 +218,20 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
     if (!files.length) return;
     setBusy(true); setMsg(null);
     try {
-      const res = await uploadErpDocument({ entityId, periodId, kind, files });
-      setMsg({ ok: true, text: `${def.label} de ${monthLabel(periodId)} cargado: ${docLine(kind, res.summary)}.${res.figuresFrom ? ` Las cifras del mes de ${short} en el Cashflow salen de: ${docKind(res.figuresFrom).label}.` : ""}` });
-      clearFiles();
-      await reload();
-      setView({ period_id: periodId, kind });
+      const res = await uploadErpDocument({ entityId, periodId: def.allMonths ? null : periodId, kind, files });
+      if (def.allMonths) {
+        const list = res.months || [];
+        const withPl = list.filter((m) => m.summary?.withPl).length;
+        setMsg({ ok: true, text: `Posición financiera cargada para ${list.length} ${list.length === 1 ? "mes" : "meses"} (${list.map((m) => monthLabel(m.periodId)).join(", ")}).${withPl ? ` Con estado de resultados en ${withPl}.` : " Sin estado de resultados: dan bancos e inversión capitalizada; ingresos y egresos salen de la balanza, el auxiliar o Financials."}` });
+        clearFiles();
+        await reload();
+        if (list.length) { const last = list[list.length - 1].periodId; setPeriodId(last); setView({ period_id: last, kind }); }
+      } else {
+        setMsg({ ok: true, text: `${def.label} de ${monthLabel(periodId)} cargado: ${docLine(kind, res.summary)}.${res.figuresFrom ? ` Las cifras del mes de ${short} en el Cashflow salen de: ${docKind(res.figuresFrom).label}.` : ""}` });
+        clearFiles();
+        await reload();
+        setView({ period_id: periodId, kind });
+      }
     } catch (e) { setMsg({ ok: false, text: e.message }); }
     setBusy(false);
   };
@@ -244,10 +254,11 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
       <section className="cons-card">
         <h3>Documentos contables de {short} (CONTPAQi)</h3>
         <p className="admin-note" style={{ marginTop: 0 }}>
-          CONTPAQi no tiene API: sube los reportes del mes exportados a Excel (.xlsx) o .csv (el .xls antiguo no se lee). La <b>balanza</b>, el <b>auxiliar</b> o el
-          <b> estado de posición financiera</b> (con el de resultados, opcional) dan las cifras del mes de {short} en Cashflow → Contabilidad (en ese orden de preferencia;
-          un mes cerrado aquí en Financials manda). El <b>libro diario</b> y las <b>pólizas</b> quedan para consulta, con el detalle de cada póliza. Subir otro archivo
-          del mismo tipo y mes lo reemplaza. Estos archivos no cambian la carga de la entidad en la pestaña Entidades.
+          CONTPAQi no tiene API: sube los reportes exportados a Excel (.xlsx) o .csv (el .xls antiguo no se lee). La <b>balanza</b> y el <b>auxiliar</b> se suben por mes.
+          El <b>estado de posición financiera</b> es un solo archivo con todos los meses acumulados (una hoja por mes): se toma cada mes de ahí; si se agrega el estado de
+          resultados con una columna por mes (ER 12 periodos), también los ingresos y egresos. Balanza › auxiliar › posición dan las cifras del mes de {short} en
+          Cashflow → Contabilidad (un mes cerrado aquí en Financials manda). <b>Diario y pólizas</b> es un archivo por mes para consulta, con el detalle de cada póliza.
+          Subir otro archivo del mismo tipo reemplaza los meses que trae. Estos archivos no cambian la carga de la entidad en la pestaña Entidades.
         </p>
         {missing ? (
           <div className="board-doc-error">Falta la tabla <code>cashflow_erp_documents</code>: un administrador debe ejecutar <code>supabase/cashflow-erp-documents.sql</code> en el SQL Editor de Supabase.</div>
@@ -256,10 +267,12 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
             {error && <div className="board-doc-error">{error}</div>}
             {editable && (
               <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "center", marginTop: 4 }}>
-                <select value={periodId} onChange={(e) => setPeriodId(e.target.value)} style={select}>{months.map((mk) => <option key={mk} value={mk}>{monthLabel(mk)}</option>)}</select>
+                {def.allMonths
+                  ? <span style={{ fontSize: 12.5, color: C.sub }}>Todos los meses del archivo</span>
+                  : <select value={periodId} onChange={(e) => setPeriodId(e.target.value)} style={select}>{months.map((mk) => <option key={mk} value={mk}>{monthLabel(mk)}</option>)}</select>}
                 <select value={kind} onChange={(e) => { setKind(e.target.value); clearFiles(); }} style={select}>{DOC_KINDS.map((k) => <option key={k.id} value={k.id}>{k.long}</option>)}</select>
                 <input ref={inputRef} type="file" accept=".xlsx,.xlsm,.csv,.tsv,.txt" multiple={Boolean(def.multi)} onChange={(e) => setFiles([...e.target.files].slice(0, def.multi ? 2 : 1))} style={{ fontSize: 13 }} />
-                <button className="admin-primary-button" onClick={upload} disabled={busy || !files.length}>{busy ? "Procesando…" : docOf(periodId, kind) ? "Reemplazar" : "Subir"}</button>
+                <button className="admin-primary-button" onClick={upload} disabled={busy || !files.length}>{busy ? "Procesando…" : !def.allMonths && docOf(periodId, kind) ? "Reemplazar" : "Subir"}</button>
               </div>
             )}
             {msg && <div className={msg.ok ? "admin-notice" : "board-doc-error"} role="status" style={{ marginTop: 10 }}>{msg.text}</div>}

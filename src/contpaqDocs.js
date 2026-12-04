@@ -6,9 +6,9 @@
 // Kinds:
 //   balanza   Balanza de comprobación            → month figures (same importer and account maps as Financials)
 //   auxiliar  Auxiliar del libro mayor / cuentas  → month figures + movements per account
-//   posicion  Estado de posición financiera (+ estado de resultados, optional) → month figures
-//   diario    Libro diario                        → journal entries (pólizas) with their lines
-//   polizas   Reporte de pólizas                  → journal entries with their lines
+//   posicion  Estado de posición financiera with every month of the year (one sheet per month), optionally with
+//             an income statement with one column per month → month figures of every month in the file
+//   polizas   Diario y pólizas (one file)         → journal entries (pólizas) with their lines
 // Month figures: balanza › auxiliar › posición (the first one loaded for the month).
 
 import { compact, findDates, isCode, isNumericCell, lastDayOf, norm, readMeta, toNum } from "./erpImport.js";
@@ -16,9 +16,8 @@ import { compact, findDates, isCode, isNumericCell, lastDayOf, norm, readMeta, t
 export const DOC_KINDS = [
   { id: "balanza", label: "Balanza", long: "Balanza de comprobación", figures: true },
   { id: "auxiliar", label: "Auxiliar", long: "Auxiliar de cuentas (movimientos)", figures: true },
-  { id: "posicion", label: "Posición financiera", long: "Estado de posición financiera (y de resultados)", figures: true, multi: true },
-  { id: "diario", label: "Diario", long: "Libro diario", figures: false },
-  { id: "polizas", label: "Pólizas", long: "Reporte de pólizas", figures: false },
+  { id: "posicion", label: "Posición financiera", long: "Estado de posición financiera (todos los meses)", figures: true, multi: true, allMonths: true },
+  { id: "polizas", label: "Diario y pólizas", long: "Diario y pólizas", figures: false },
 ];
 export const FIGURES_ORDER = ["balanza", "auxiliar", "posicion"];
 export const DOC_ENTITIES = ["xeles-mexico"];

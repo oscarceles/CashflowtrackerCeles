@@ -1,5 +1,6 @@
 -- Board → Financials → «Documentos Xeles»: accounting documents uploaded for the entities without an ERP API (Xeles,
--- CONTPAQi): balanza, auxiliar, estado de posición financiera, libro diario and pólizas (src/contpaqDocs.js).
+-- CONTPAQi): balanza and auxiliar (per month), estado de posición financiera (one file with every month, stored month
+-- by month) and diario y pólizas (one file per month) (src/contpaqDocs.js).
 -- Written only by the Netlify function cashflow-erp-documents with the service role (Board editors); members with at
 -- least view access to Board read them. The month figures they give (cashflow_erp_months) stay readable in Cashflow.
 -- Run after cashflow-erp.sql. Idempotent.
@@ -14,7 +15,7 @@ alter table public.cashflow_erp_months add constraint cashflow_erp_months_source
 create table if not exists public.cashflow_erp_documents (
   entity_id text not null,
   period_id text not null check (period_id ~ '^\d{4}-\d{2}$'),
-  kind text not null check (kind in ('balanza', 'auxiliar', 'posicion', 'diario', 'polizas')),
+  kind text not null check (kind in ('balanza', 'auxiliar', 'posicion', 'polizas')),
   file text,
   summary jsonb not null default '{}'::jsonb,
   data jsonb not null default '{}'::jsonb,
