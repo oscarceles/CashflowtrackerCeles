@@ -14,7 +14,7 @@ async function selectAll(table, build) {
 
 /** Loads the stored actuals; { actuals, invoices, runs, loading, error, missing, reload }. */
 export function useErpData(enabled) {
-  const [data, setData] = useState({ actuals: null, invoices: [], runs: [], rows: [] });
+  const [data, setData] = useState({ actuals: null, invoices: [], runs: [], rows: [], docs: [], docsMissing: false });
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [missing, setMissing] = useState(false);
@@ -29,7 +29,11 @@ export function useErpData(enabled) {
         selectAll("cashflow_erp_invoices", (q) => q),
         selectAll("cashflow_erp_runs", (q) => q.order("started_at", { ascending: false }).limit(10)),
       ]);
-      setData({ actuals: rows.length ? buildActuals({ rows, fx }) : null, invoices, runs, rows });
+      // Uploaded CONTPAQi documents (list only; the detail is read on demand). A missing table only hides the section.
+      let docs = [], docsMissing = false;
+      try { docs = await selectAll("cashflow_erp_documents", (q) => q.select("entity_id,period_id,kind,file,summary,uploaded_by,uploaded_at").order("period_id", { ascending: false })); }
+      catch (e) { if (MISSING_TABLE.test(`${e?.message || ""} ${e?.code || ""}`)) docsMissing = true; else throw e; }
+      setData({ actuals: rows.length ? buildActuals({ rows, fx }) : null, invoices, runs, rows, docs, docsMissing });
       setMissing(false);
     } catch (e) {
       const text = `${e?.message || ""} ${e?.code || ""}`;
@@ -69,4 +73,41 @@ export async function runErpSync(onProgress) {
   }
   await callSync({ action: "finish", runId }).catch(() => null);
   return log;
+}
+
+async function callFunction(name, payload) {
+  const { data } = await supabase.auth.getSession();
+  const token = data?.session?.access_token;
+  if (!token) throw new Error("La sesión expiró: vuelve a iniciar sesión.");
+  const response = await fetch(`/.netlify/functions/${name}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+  const body = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error(body.error || (response.status === 413 ? "El archivo es demasiado grande." : `Error ${response.status}`));
+  return body;
+}
+
+const toBase64 = async (file) => {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+};
+
+/** Uploads a CONTPAQi document of an entity's month (the server reads it and recomputes the month figures). */
+export async function uploadErpDocument({ entityId, periodId, kind, files }) {
+  const list = [];
+  for (const f of files) list.push({ fileName: f.name, contentBase64: await toBase64(f) });
+  return callFunction("cashflow-erp-documents", { action: "upload", entityId, periodId, kind, files: list });
+}
+
+export const deleteErpDocument = ({ entityId, periodId, kind }) => callFunction("cashflow-erp-documents", { action: "delete", entityId, periodId, kind });
+
+/** Detail (accounts, movements or journal entries) of one uploaded document. */
+export async function loadErpDocument({ entityId, periodId, kind }) {
+  const { data, error } = await supabase.from("cashflow_erp_documents").select("*").eq("entity_id", entityId).eq("period_id", periodId).eq("kind", kind).maybeSingle();
+  if (error) throw error;
+  return data;
 }

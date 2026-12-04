@@ -9,6 +9,9 @@
 [functions."cashflow-erp-sync"]
   node_bundler = "esbuild"
 
+[functions."cashflow-erp-documents"]
+  node_bundler = "esbuild"
+
 # Every day at 11:00 UTC (6:00 a. m. in Colombia). Scheduled functions cannot be called by URL in production.
 [functions."cashflow-erp-daily"]
   node_bundler = "esbuild"

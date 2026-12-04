@@ -1,0 +1,129 @@
+// Cashflow → Contabilidad (ERP) → accounting documents uploaded for the entities without an ERP API (Xeles,
+// CONTPAQi): balanza, auxiliar, estado de posición financiera, libro diario and pólizas. Used by
+// netlify/functions/cashflow-erp-documents.mjs. Each file is read here with the same spreadsheet reader and importer
+// as Financials and stored in public.cashflow_erp_documents (one per entity, month and kind; a new upload replaces it).
+// Balanza › auxiliar › posición also give the month figures: a cashflow_erp_months row with source "upload".
+
+import erp from "./erp.cjs";
+import { readSpreadsheet } from "../../src/sheetReader.js";
+import { alignCodes, defaultChart, parseErpExport, prepareImport } from "../../src/erpImport.js";
+import { rowFromImport } from "../../src/erpActuals.js";
+import { DOC_ENTITIES, DOC_KINDS, FIGURES_ORDER, checkPeriod, importTotals, parseAuxiliar, parseEntries, summarizeEntries } from "../../src/contpaqDocs.js";
+
+const { ErpError } = erp;
+const MAX_FILE_BYTES = 4 * 1024 * 1024;
+const SQL_HINT = "Falta ejecutar supabase/cashflow-erp-documents.sql en Supabase.";
+
+const toArrayBuffer = (buffer) => buffer.buffer.slice(buffer.byteOffset, buffer.byteOffset + buffer.byteLength);
+
+async function readFile(file) {
+  const name = String(file?.fileName || "archivo.xlsx").slice(0, 200);
+  if (!/\.(xlsx|xlsm|csv|tsv|txt)$/i.test(name)) throw new ErpError(400, `${name}: exporta el reporte de CONTPAQi a Excel (.xlsx) o .csv (el .xls antiguo no se puede leer).`);
+  const buffer = Buffer.from(String(file?.contentBase64 || ""), "base64");
+  if (!buffer.length) throw new ErpError(400, `${name}: el archivo está vacío.`);
+  if (buffer.length > MAX_FILE_BYTES) throw new ErpError(413, `${name}: el archivo pasa de 4 MB; exporta solo el mes.`);
+  const sheets = await readSpreadsheet({ name, arrayBuffer: async () => toArrayBuffer(buffer) });
+  return { name, sheets };
+}
+
+/** Stored import (same as Financials) of a balanza, auxiliar or posición financiera, with its month figures. */
+function importOf(ctx, entity, periodId, kind, files, by) {
+  const parsed = files.map((f) => parseErpExport(f.sheets, f.name, { periodId }));
+  const expected = { balanza: ["table"], auxiliar: ["ledger"], posicion: ["statement"] }[kind];
+  for (const p of parsed) {
+    if (!expected.includes(p.format)) {
+      const seen = p.format === "statement" ? "un estado financiero presentado (usa «Posición financiera»)" : p.format === "ledger" ? "un auxiliar de cuentas (usa «Auxiliar»)" : "una balanza de comprobación (usa «Balanza»)";
+      throw new ErpError(400, `${p.file}: parece ${seen}.`);
+    }
+    const wrong = checkPeriod(p.meta, periodId);
+    if (wrong && kind !== "auxiliar") throw new ErpError(400, `${p.file}: ${wrong}`);
+  }
+  // An auxiliar for several months is fine as long as it ends on the month end (balances at the close).
+  if (kind === "auxiliar" && parsed[0].meta?.to && checkPeriod(parsed[0].meta, periodId)) throw new ErpError(400, `${parsed[0].file}: ${checkPeriod(parsed[0].meta, periodId)}`);
+  // Results accounts accumulate from the start of the report: one starting in an earlier year mixes that year's results.
+  if (kind === "auxiliar" && parsed[0].meta?.from && parsed[0].meta.from < `${periodId.slice(0, 4)}-01-01`) {
+    throw new ErpError(400, `${parsed[0].file}: empieza el ${parsed[0].meta.from}; exporta el auxiliar del 01/Ene/${periodId.slice(0, 4)} al cierre del mes para que los resultados sean los del año.`);
+  }
+  const loaded = ctx.lastImport[entity.id];
+  const chart = loaded?.chart || defaultChart(entity);
+  const maps = ctx.mapsBy[entity.id] || {};
+  const known = [...(loaded?.accounts || []).map((a) => a.code), ...Object.keys(maps)];
+  const imp = alignCodes(prepareImport(parsed, { periodId, chart, by }), known, (loaded?.accounts || []).map((a) => a.group));
+  const r = rowFromImport(imp, maps, { entity, entities: ctx.entities, periodId });
+  return { imp, r };
+}
+
+/** Reads and stores one document; recomputes the month figures. Returns the stored summary. */
+export async function uploadDocument(db, ctx, { entityId, periodId, kind, files }, by) {
+  const entity = ctx.entities.find((e) => e.id === entityId);
+  if (!entity || !DOC_ENTITIES.includes(entityId)) throw new ErpError(400, "Solo se suben documentos de las entidades sin API (Xeles).");
+  const def = DOC_KINDS.find((k) => k.id === kind);
+  if (!def) throw new ErpError(400, "Tipo de documento inválido.");
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(periodId || "")) throw new ErpError(400, "Mes inválido.");
+  if (!Array.isArray(files) || !files.length || files.length > (def.multi ? 2 : 1)) throw new ErpError(400, def.multi ? "Sube el estado de posición financiera y, si quieres, el estado de resultados (máximo 2 archivos)." : "Sube un archivo.");
+  const read = [];
+  for (const f of files) read.push(await readFile(f));
+
+  let summary, data;
+  try {
+    if (def.figures) {
+      const { imp, r } = importOf(ctx, entity, periodId, kind, read, by);
+      summary = {
+        ...importTotals(imp), meta: imp.meta || null, basis: imp.basis, format: imp.format,
+        cash: r.bs?.cash ?? null, revenue: r.pl?.ytd?.revenue ?? r.pl?.month?.revenue ?? null,
+        trialDifference: r.detail.trial_difference, unmapped: r.detail.unmapped,
+      };
+      data = { import: imp };
+      if (kind === "auxiliar") {
+        const aux = parseAuxiliar(read[0].sheets);
+        data.movements = aux.accounts.filter((a) => a.movements.length || Math.abs(a.opening) > 0.005);
+        const inMonth = aux.accounts.flatMap((a) => a.movements).filter((m) => m.date.slice(0, 7) === periodId);
+        summary.movements = aux.count;
+        summary.movementsInMonth = inMonth.length;
+        summary.from = aux.meta?.from || null;
+      }
+    } else {
+      const parsed = parseEntries(read[0].sheets);
+      summary = { ...summarizeEntries(parsed.entries, periodId), meta: parsed.meta };
+      data = { entries: parsed.entries };
+    }
+  } catch (e) {
+    if (e instanceof ErpError) throw e;
+    throw new ErpError(400, `No se pudo leer el archivo: ${e.message}`);
+  }
+
+  const row = {
+    entity_id: entityId, period_id: periodId, kind,
+    file: read.map((f) => f.name).join(" + "), summary, data,
+    uploaded_by: by, uploaded_at: new Date().toISOString(),
+  };
+  try { await db.upsert("cashflow_erp_documents", [row], "entity_id,period_id,kind"); }
+  catch (e) { throw new ErpError(503, /Falta la tabla|\(400\)|\(404\)/.test(e.message) ? SQL_HINT : e.message); }
+  const figures = await recomputeFigures(db, ctx, entity, periodId, by);
+  return { entityId, periodId, kind, file: row.file, summary, figuresFrom: figures };
+}
+
+/** Month figures from the documents (balanza › auxiliar › posición) → cashflow_erp_months, source "upload". */
+export async function recomputeFigures(db, ctx, entity, periodId, by) {
+  const docs = await db.select("cashflow_erp_documents", { select: "kind,file,data", entity_id: `eq.${entity.id}`, period_id: `eq.${periodId}`, kind: `in.(${FIGURES_ORDER.join(",")})` });
+  const doc = FIGURES_ORDER.map((k) => docs.find((d) => d.kind === k)).find((d) => d?.data?.import);
+  const filter = { entity_id: `eq.${entity.id}`, period_id: `eq.${periodId}`, source: "eq.upload" };
+  if (!doc) { await db.remove("cashflow_erp_months", filter); return null; }
+  const r = rowFromImport(doc.data.import, ctx.mapsBy[entity.id] || {}, { entity, entities: ctx.entities, periodId });
+  const row = {
+    entity_id: entity.id, period_id: periodId, source: "upload", status: "erp", currency: entity.currency,
+    ...r, detail: { ...r.detail, document: doc.kind, provider: "Archivo CONTPAQi" },
+    synced_at: new Date().toISOString(), synced_by: by,
+  };
+  try { await db.upsert("cashflow_erp_months", [row], "entity_id,period_id,source"); }
+  catch (e) { throw new ErpError(503, /\(400\)/.test(e.message) ? SQL_HINT : e.message); }
+  return doc.kind;
+}
+
+export async function deleteDocument(db, ctx, { entityId, periodId, kind }, by) {
+  const entity = ctx.entities.find((e) => e.id === entityId);
+  if (!entity || !DOC_ENTITIES.includes(entityId) || !DOC_KINDS.some((k) => k.id === kind) || !/^\d{4}-\d{2}$/.test(periodId || "")) throw new ErpError(400, "Documento inválido.");
+  await db.remove("cashflow_erp_documents", { entity_id: `eq.${entityId}`, period_id: `eq.${periodId}`, kind: `eq.${kind}` });
+  const figures = await recomputeFigures(db, ctx, entity, periodId, by);
+  return { deleted: true, figuresFrom: figures };
+}

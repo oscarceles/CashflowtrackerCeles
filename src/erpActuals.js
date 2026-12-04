@@ -149,12 +149,13 @@ export function invoiceRowsFromQbo(invoices, payments, entityId) {
 
 const RANK = { closed: 3, erp: 2, draft: 1 };
 const rankOf = (row) => (row.source === "financials" ? (row.status === "closed" ? RANK.closed : RANK.draft) : RANK.erp);
-export const SOURCE_LABELS = { qbo: "QuickBooks", siigo: "Siigo", financials: "Financials" };
+export const SOURCE_LABELS = { qbo: "QuickBooks", siigo: "Siigo", financials: "Financials", upload: "Archivo CONTPAQi" };
 const monthEnd = (mk) => { const [y, m] = mk.split("-").map(Number); return `${mk}-${String(new Date(y, m, 0).getDate()).padStart(2, "0")}`; };
 
 /**
  * Monthly actuals in USD from the stored rows.
- * Per entity and month the row used is: Financials closed month > ERP (QuickBooks/Siigo) > Financials draft.
+ * Per entity and month the row used is: Financials closed month > ERP (QuickBooks/Siigo, or a CONTPAQi file uploaded in
+ * Contabilidad, source "upload") > Financials draft.
  * Returns { months: { [mk]: group month }, entityMonth(eid, mk), rate(mk, currency, type) }.
  */
 export function buildActuals({ rows = [], fx = [] } = {}) {

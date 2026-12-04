@@ -788,3 +788,6 @@ export function alignCodes(imp, knownCodes, knownGroups) {
     })),
   };
 }
+
+// Shared with the CONTPAQi document readers (src/contpaqDocs.js).
+export { norm, compact, isCode, toNum, isNumericCell, findDates, lastDayOf };
