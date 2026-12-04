@@ -22,6 +22,8 @@ import "./board.css";
 import { ERP_ENTITIES, SOURCE_LABELS, applyErpPayments, modelActuals, paymentReview } from "./erpActuals";
 import { runErpSync, useErpData } from "./cashflowErpData";
 import { buildOutflows2027 } from "./outflows2027";
+import { readBudget2027 } from "./budget2027";
+import { readSpreadsheet } from "./sheetReader";
 
 // True when the signed-in member can only view the current module.
 const ReadOnlyContext = React.createContext(false);
@@ -1108,6 +1110,23 @@ function OutflowsView({ state, setState, M }) {
       setCalc({ busy: false, error: null });
     } catch (e) { setCalc({ busy: false, error: e.message || String(e) }); }
   };
+  const budgetInput = useRef(null);
+  const importBudget = async (file) => {
+    if (!file) return;
+    if (has27 && !window.confirm(`¿Reemplazar la tabla 2027 actual (incluidos los cambios hechos a mano) por el presupuesto de ${file.name}?`)) { budgetInput.current.value = ""; return; }
+    setCalc({ busy: true, error: null });
+    try {
+      const r = readBudget2027(await readSpreadsheet(file), Object.keys(state.outflows));
+      if (r.budgetTotal != null && Math.abs(r.budgetTotal - r.total) > 1) throw new Error(`Las áreas suman ${fmt$(r.total)} y el resumen del presupuesto ${fmt$(r.budgetTotal)}: revisa el archivo.`);
+      setState((s) => ({
+        ...s, outflows2027: r.table,
+        outflows2027Meta: { source: "budget", file: file.name, importedAt: new Date().toISOString(), total: Math.round(r.total), unmapped: r.unmapped },
+      }));
+      setCalc({ busy: false, error: r.unmapped.length ? `Líneas sin área en el Cashflow (no se incluyeron): ${r.unmapped.join("; ")}` : null });
+    } catch (e) { setCalc({ busy: false, error: e.message || String(e) }); }
+    if (budgetInput.current) budgetInput.current.value = "";
+  };
+  const fromBudget = meta?.source === "budget";
   return (
     <div>
       <div style={{ fontSize: 13, color: T.sub, marginBottom: 12 }}>
@@ -1147,12 +1166,20 @@ function OutflowsView({ state, setState, M }) {
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 12, flexWrap: "wrap", margin: "24px 0 10px" }}>
         <div style={{ maxWidth: 760 }}>
           <div style={{ fontWeight: 700, fontSize: 15, color: T.ink }}>Proyección 2027</div>
+          {fromBudget ? (
+          <div style={{ fontSize: 13, color: T.sub, marginTop: 4, lineHeight: 1.6 }}>
+            Presupuesto 2027 importado de <b>{meta.file}</b> el {new Date(meta.importedAt).toLocaleDateString("es-CO", { dateStyle: "medium" })} ({fmt$(meta.total)}):
+            Sales and Marketing va a Sales, salvo las líneas de marketing (publicidad digital, contenido, web y herramientas), que van a Growth; Implementation, Customer Success (CS), Product y Data a sus áreas; Admin a People.
+            Incluye gasto capitalizado; no incluye impuesto de renta ni cargas patronales. Las celdas se pueden editar.
+          </div>
+          ) : (
           <div style={{ fontSize: 13, color: T.sub, marginTop: 4, lineHeight: 1.6 }}>
             Cada área = payroll de {monthLabel(meta?.payrollPeriod || payrollPeriod)} (People, total con Deel y novedades) + el resto de sus gastos de 2026
             (egresos 2026 del área − payroll 2026 del área, promedio mensual) aumentado {pct(meta?.growth ?? esc)} (escalación de Assumptions), y en junio y diciembre la prima semestral (un salario base por persona de ese payroll). Las celdas se pueden editar.
             {!has27 && <b> Aún no se ha calculado: se muestra 2026 × (1 + {pct(esc)}).</b>}
             {meta?.calculatedAt && <> Calculado el {new Date(meta.calculatedAt).toLocaleDateString("es-CO", { dateStyle: "medium" })}.</>}
           </div>
+          )}
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           {!readOnly && (
@@ -1161,6 +1188,10 @@ function OutflowsView({ state, setState, M }) {
             </select>
           )}
           <Btn edit onClick={calculate27} disabled={calc.busy}>{calc.busy ? "Calculando…" : "Calcular 2027 desde payroll"}</Btn>
+          {!readOnly && <>
+            <input ref={budgetInput} type="file" accept=".xlsx,.xlsm" style={{ display: "none" }} onChange={(e) => importBudget(e.target.files[0])} />
+            <Btn edit kind="ghost" onClick={() => budgetInput.current?.click()} disabled={calc.busy}>Importar presupuesto 2027 (Excel)</Btn>
+          </>}
         </div>
       </div>
       {calc.error && <div style={{ color: T.red, fontSize: 13, marginBottom: 8 }}>{calc.error}</div>}
