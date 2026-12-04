@@ -263,6 +263,18 @@ export function computeModel(state, erp) {
     const zeroWeek = ahead.find((w) => w.projBal < 0);
     const zeroWeekReal = ahead.find((w) => w.realBal < 0);
     const minWeek = (ahead.length ? ahead : weeks).reduce((m, w) => (w.projBal < m.projBal ? w : m), (ahead.length ? ahead : weeks)[0]);
+    // Past the projection (Dec 2027): balance at its end burned at the 2027 average monthly net (inflows + investments − outflows).
+    let runwayEst = null;
+    if (!zeroWeek) {
+      const m27 = monthly.slice(12);
+      const endBal = m27[m27.length - 1].projBal;
+      const burn = -m27.reduce((s, m) => s + m.net, 0) / m27.length;
+      const end = "2027-12-31";
+      if (burn > 0 && endBal > 0) {
+        const date = addDays(end, Math.round(endBal / (burn * 12 / 365)));
+        runwayEst = { date, months: daysBetween(today, date) / 30.44, burn, endBal };
+      } else runwayEst = { date: null, burn, endBal };
+    }
 
     /* concentration: billed by client */
     const byClient = {};
@@ -304,7 +316,7 @@ export function computeModel(state, erp) {
         out26: monthly.slice(0, 12).reduce((s, m) => s + m.outflow, 0),
         out27: monthly.slice(12).reduce((s, m) => s + m.outflow, 0),
         end26: monthly[11].projBal, end27: monthly[23].projBal,
-        zeroWeek, zeroWeekReal, minWeek, topClients, topShare,
+        zeroWeek, zeroWeekReal, minWeek, runwayEst, topClients, topShare,
       },
       overdue, dueSoon, buckets, deferred,
     };
@@ -557,8 +569,7 @@ function InvestmentsView({ state, setState, today }) {
 function DashboardView({ M, A, go }) {
   const { kpi, monthly, overdue, dueSoon } = M;
   const zeroLabel = kpi.zeroWeek ? fmtD(kpi.zeroWeek.ws) : null;
-  // Months left in the projection (it ends in December 2027), counting the current one.
-  const monthsLeft = Math.max(0, (2027 - +M.today.slice(0, 4)) * 12 + 12 - +M.today.slice(5, 7) + 1);
+  const est = kpi.runwayEst;
   const chartData = monthly.map((m) => ({ label: m.label, Inflows: m.inflow, Investments: m.investment, Outflows: -m.outflow, "Projected balance": m.projBal, "Real balance (paid only)": m.realBal }));
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 16 }}>
@@ -568,12 +579,17 @@ function DashboardView({ M, A, go }) {
           <div style={{ padding: 20, minWidth: 260, borderRight: `1px solid ${T.line}` }}>
             <div style={{ fontSize: 11, textTransform: "uppercase", letterSpacing: 0.6, color: T.sub }}>Projected cash runway</div>
             <div style={{ fontSize: 30, fontWeight: 800, fontFamily: T.mono, color: kpi.zeroWeek ? T.red : T.green, margin: "6px 0 2px" }}>
-              {kpi.zeroWeek ? zeroLabel : `${monthsLeft}+ months`}
+              {kpi.zeroWeek ? zeroLabel : est?.date ? `~${P(est.date).toLocaleDateString("en-US", { month: "short", day: "numeric", year: "numeric" })}` : "No run-out"}
             </div>
+            {est?.date && <div style={{ fontSize: 13, fontWeight: 650, color: T.ink, marginBottom: 4 }}>≈ {est.months.toFixed(1)} months from today (estimate)</div>}
             <div style={{ fontSize: 12.5, color: T.sub }}>
               {kpi.zeroWeek
                 ? <>Projected balance goes negative the week of <b>{zeroLabel}</b>, assuming all scheduled invoices are collected on time.</>
-                : <>Balance stays positive from today through Dec 2027 (end of the projection){kpi.minWeek ? <>; lowest point <b>{fmtK(kpi.minWeek.projBal)}</b> the week of {fmtD(kpi.minWeek.ws)}</> : null}.</>}
+                : <>Balance stays positive through Dec 2027 (end of the projection), ending at <b>{fmtK(est.endBal)}</b>.{" "}
+                  {est.date
+                    ? <>After that, at the 2027 average net burn of <b>{fmtK(est.burn)}/month</b>, cash would last until about <b>{fmtD(est.date)}</b>.</>
+                    : <>The 2027 average month is cash-positive ({fmtK(-est.burn)}/month), so the balance does not run out at that pace.</>}
+                  {kpi.minWeek ? <> Lowest point in the projection: {fmtK(kpi.minWeek.projBal)} the week of {fmtD(kpi.minWeek.ws)}.</> : null}</>}
             </div>
             {M.useErp && M.lastAnchor && (
               <div style={{ fontSize: 12, color: T.sub, marginTop: 6 }}>Starts from the bank balance in the books at the end of {monthLabel(M.lastAnchor)} (Contabilidad (ERP)).</div>
