@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
 import { useMember, isSuperAdmin } from "./access";
 import {
-  BS_SECTIONS, BS_LINES, BS_INPUT_LINES, PL_LINES, PL_SUBTOTALS, buildModel, buildAdjusted, bsTotals, sumPl, signedPl, nextPeriodId, prevPeriodId, parseAmount,
+  BS_SECTIONS, BS_LINES, BS_INPUT_LINES, PL_LINES, PL_SUBTOTALS, TAX_RATES, buildModel, buildAdjusted, withProjectedTax, bsTotals, sumPl, signedPl, nextPeriodId, prevPeriodId, parseAmount,
 } from "./consolidationEngine";
 import { analysePeriod } from "./consolidationAnalysis";
 import ImportPanel, { importToValues } from "./ConsolidationImport";
@@ -536,18 +536,26 @@ function BalanceTab({ model, periodId, entities }) {
   );
 }
 
+const TAX_NOTE = "* Impuesto de renta proyectado: es una proyección fuera de la contabilidad, no el impuesto registrado en los libros. Se calcula por entidad con la tasa de renta de su país (Estados Unidos 21% federal, Colombia 35%, México 30%) sobre su utilidad antes de impuestos acumulada del año en USD, sin compensar pérdidas entre entidades ni de años anteriores; un mes con pérdida reversa el impuesto acumulado del año hasta cero. En los meses importados del Excel la base es la utilidad neta por entidad del archivo. La utilidad neta de este estado incluye ese impuesto proyectado; el balance y la utilidad por entidad siguen con las cifras contables.";
+
 function ResultsTab({ model, periods, entities, periodId }) {
   const years = [...new Set(periods.map((p) => p.id.slice(0, 4)))].sort().reverse();
   const [year, setYear] = useState(periodId.slice(0, 4));
   const months = Array.from({ length: 12 }, (_, i) => `${year}-${String(i + 1).padStart(2, "0")}`);
   const data = months.map((m) => (model.periodById[m] ? model.consolidatedMonth(m) : null));
   const rows = [];
+  // The income tax row is a projection outside the books (withProjectedTax): statutory rate of each entity's country.
+  const taxLabel = (label) => (model.projectedTax ? `${label} (proyectado*)` : label);
   for (const l of PL_LINES) {
-    rows.push({ key: l.key, label: l.label, value: (d) => d?.lines[l.key] });
+    rows.push({ key: l.key, label: l.key === "income_tax" ? taxLabel(l.label) : l.label, value: (d) => d?.lines[l.key] });
     const sub = Object.values(PL_SUBTOTALS).find((s) => s.after === l.key);
-    if (sub) rows.push({ key: sub.label, label: sub.label, subtotal: true, value: (d) => (d ? sumPl(d.lines, sub.keys) : null) });
+    if (sub) rows.push({ key: sub.label, label: sub.after === "income_tax" ? taxLabel(sub.label) : sub.label, subtotal: true, value: (d) => (d ? sumPl(d.lines, sub.keys) : null) });
   }
   const included = entities.filter((e) => e.included);
+  const taxRows = model.projectedTax ? [
+    ...included.map((e) => ({ key: `tax-${e.id}`, label: `${e.name} (${Math.round((TAX_RATES[e.id]?.rate || 0) * 100)}%)`, value: (d) => (d?.projectedTax ? -d.projectedTax.byEntity[e.id]?.tax : null) })),
+    { key: "tax-booked", label: "Impuesto registrado en contabilidad (referencia)", value: (d) => d?.bookedTax },
+  ] : [];
   const ytd = (fn) => data.reduce((s, d) => s + (fn(d) || 0), 0);
   const adjRows = model.adjusted ? [
     { key: "reported", label: "Ingresos reportados", value: (d) => d?.reportedRevenue },
@@ -563,6 +571,7 @@ function ResultsTab({ model, periods, entities, periodId }) {
     ["", ...MONTHS, `Acumulado ${year}`],
     ...rows.map(csvRow),
     ...(adjRows.length ? [[], ["Mensualización de ingresos"], ...adjRows.map(csvRow)] : []),
+    ...(taxRows.length ? [[], ["Impuesto de renta proyectado por entidad (proyección fuera de la contabilidad)"], ...taxRows.map(csvRow), [], [TAX_NOTE]] : []),
     [], ["Utilidad neta por entidad"],
     ...entityRows.map(csvRow),
   ]);
@@ -595,7 +604,15 @@ function ResultsTab({ model, periods, entities, periodId }) {
                 <td className="num is-total">{money(ytd(r.value))}</td>
               </tr>
             ))}
-            <tr className="cons-row-section"><td colSpan={14}>Utilidad neta por entidad</td></tr>
+            {taxRows.length > 0 && <tr className="cons-row-section"><td colSpan={14}>Impuesto de renta proyectado por entidad · proyección fuera de la contabilidad</td></tr>}
+            {taxRows.map((r) => (
+              <tr key={r.key} className="cons-row-line">
+                <td>{r.label}</td>
+                {data.map((d, i) => <td key={i} className="num">{d ? money(r.value(d)) : ""}</td>)}
+                <td className="num is-total">{money(ytd(r.value))}</td>
+              </tr>
+            ))}
+            <tr className="cons-row-section"><td colSpan={14}>Utilidad neta por entidad (contable)</td></tr>
             {entityRows.map((r) => (
               <tr key={r.key} className="cons-row-line">
                 <td>{r.label}</td>
@@ -606,6 +623,7 @@ function ResultsTab({ model, periods, entities, periodId }) {
           </tbody>
         </table>
       </div>
+      {model.projectedTax && <p className="admin-note cons-tax-note">{TAX_NOTE}</p>}
       <p className="admin-note">
         Meses en gris: importados de la consolidación en Excel. La utilidad por entidad no incluye eliminaciones{model.adjusted ? " ni el ajuste por mensualización, que se muestra aparte" : ""}.
         {avg && ` Adjusted: los ingresos de cada mes son el promedio de ${year} (${money(avg.total)} en ${avg.months.length} ${avg.months.length === 1 ? "mes" : "meses"} con cifras = ${money(avg.average)} por mes); los demás rubros quedan como se reportaron. El acumulado del año no cambia y el promedio se recalcula al cargar cada mes.`}
@@ -635,6 +653,8 @@ export default function FinancialsTool({ editable }) {
   const model = useMemo(() => buildModel({ periods, entries, entities }), [periods, entries, entities]);
   const adjusted = useMemo(() => buildAdjusted(model), [model]);
   const shown = view === "adjusted" ? adjusted : model;
+  // Resultados: income tax projected per entity at its country's rate (outside the books), on the normal entity figures.
+  const withTax = useMemo(() => withProjectedTax(shown, model), [shown, model]);
   const analysis = useMemo(() => (periodId ? analysePeriod({ model, entities, maps, periodId }) : { alerts: [], resolve: () => null, eliminations: null }), [model, entities, maps, periodId]);
 
   useEffect(() => {
@@ -805,7 +825,7 @@ export default function FinancialsTool({ editable }) {
           )}
           {tab === "eliminations" && !isHistory && <EliminationsTab model={model} periodId={periodId} editable={canEdit} onSave={saveEntry} suggestion={analysis.eliminations} entities={entities} />}
           {tab === "bs" && <BalanceTab model={shown} periodId={periodId} entities={included} />}
-          {tab === "pl" && <ResultsTab model={shown} periods={periods} entities={entities} periodId={periodId} />}
+          {tab === "pl" && <ResultsTab model={withTax} periods={periods} entities={entities} periodId={periodId} />}
           {tab === "docs" && <ErpDocumentsTab editable={editable} periodId={periodId} entities={entities} />}
           {tab === "erp" && editable && !isHistory && (
             <ErpConnectionsTab model={model} periodId={periodId} periodName={periodLabel(periodId)} entities={entities} maps={maps} editable={canEdit} member={member} onSave={saveEntry} />

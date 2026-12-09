@@ -95,3 +95,5 @@ exports.handler = async (event) => {
     return jsonResponse(502, { error: "Document service is temporarily unavailable" });
   }
 };
+// Names of the legal documents (read by the assistant function; the PDFs stay behind the handler above).
+exports.documents = documents;

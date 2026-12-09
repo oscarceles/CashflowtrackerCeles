@@ -290,6 +290,75 @@ export function buildAdjusted(model) {
   return { ...model, adjusted: true, years, adjustment, ytdAdjustment, consolidatedMonth, consolidatedBalance };
 }
 
+/**
+ * Statutory corporate income tax rate of each entity's country, used only for the projected income tax of the
+ * consolidated income statement (a projection outside the books; the booked tax stays in the entities' figures).
+ */
+export const TAX_RATES = {
+  "celes-us": { rate: 0.21, country: "Estados Unidos (federal)" },
+  "biai-colombia": { rate: 0.35, country: "Colombia" },
+  "xeles-mexico": { rate: 0.3, country: "México" },
+  "celes-chile": { rate: 0.27, country: "Chile" },
+};
+
+/**
+ * Projected income tax per entity and month, in USD. Each legal entity is taxed on its own year-to-date result
+ * before tax (sum of its monthly USD results from January): tax YTD = max(0, result YTD) × rate, and the month's tax
+ * is the change in that accrual (a loss month reverses tax accrued earlier in the year, never below zero for the
+ * year). No loss carryforwards from earlier years. Base per month: the entity's P&L before tax (lines without
+ * income tax, before eliminations); in months imported from the Excel consolidation only the entity's net income is
+ * available, so that is the base.
+ */
+export function buildProjectedTax(model) {
+  const included = model.included;
+  const pretaxMonth = (pid, eid) => {
+    const h = model.history(pid);
+    if (h?.values?.ni_by_entity && eid in h.values.ni_by_entity) return num(h.values.ni_by_entity[eid]);
+    const m = model.entityMonth(pid, eid);
+    return m ? m.net - num(m.lines.income_tax) : 0;
+  };
+  const memo = new Map();
+  /** { [eid]: { pretaxYtd, taxYtd, tax } } and total for a month. */
+  function month(pid) {
+    if (memo.has(pid)) return memo.get(pid);
+    const [y, mo] = pid.split("-").map(Number);
+    const byEntity = {};
+    let total = 0;
+    for (const ent of included) {
+      const rate = TAX_RATES[ent.id]?.rate || 0;
+      let ytd = 0, taxBefore = 0, taxYtd = 0;
+      for (let i = 1; i <= mo; i++) {
+        ytd += pretaxMonth(`${y}-${String(i).padStart(2, "0")}`, ent.id);
+        if (i === mo - 1) taxBefore = Math.max(0, ytd) * rate;
+      }
+      taxYtd = Math.max(0, ytd) * rate;
+      const tax = round2(taxYtd - taxBefore);
+      byEntity[ent.id] = { pretaxYtd: round2(ytd), taxYtd: round2(taxYtd), tax, rate };
+      total += tax;
+    }
+    const result = { byEntity, total: round2(total) };
+    memo.set(pid, result);
+    return result;
+  }
+  return { month };
+}
+
+/**
+ * Consolidated months with the projected income tax in place of the booked one (`bookedTax` keeps the booked
+ * figure). base: the model whose entity figures drive the projection (the normal model, also for the adjusted view).
+ */
+export function withProjectedTax(shown, base = shown) {
+  const tax = buildProjectedTax(base);
+  function consolidatedMonth(pid) {
+    const m = shown.consolidatedMonth(pid);
+    if (!m) return null;
+    const projected = tax.month(pid);
+    const lines = { ...m.lines, income_tax: round2(-projected.total) };
+    return { ...m, lines, net: round2(sumPl(lines)), bookedTax: m.lines.income_tax, projectedTax: projected };
+  }
+  return { ...shown, projectedTax: true, consolidatedMonth };
+}
+
 /** Parses amounts typed or pasted in US (1,234.56) or Latin (1.234,56) format. */
 export function parseAmount(text) {
   if (text == null) return 0;

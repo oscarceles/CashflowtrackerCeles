@@ -12,6 +12,10 @@
 [functions."cashflow-erp-documents"]
   node_bundler = "esbuild"
 
+# Assistant (questions about Cashflow and Board by module access): imports the Cashflow and Financials engines from src/.
+[functions."assistant"]
+  node_bundler = "esbuild"
+
 # Every day at 11:00 UTC (6:00 a. m. in Colombia). Scheduled functions cannot be called by URL in production.
 [functions."cashflow-erp-daily"]
   node_bundler = "esbuild"

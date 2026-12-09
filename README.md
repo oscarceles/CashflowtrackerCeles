@@ -117,6 +117,9 @@ Las funciones de Board (`netlify/functions/`) necesitan además
 `VITE_SUPABASE_URL` / `VITE_SUPABASE_ANON_KEY` si no hay `SUPABASE_URL` /
 `SUPABASE_ANON_KEY`). Sin esa clave responden "not configured" (503).
 
+El asistente (`netlify/functions/assistant.mjs`) necesita también
+`ANTHROPIC_API_KEY` (clave de la API de Claude) en las variables de entorno del sitio.
+
 ## Notas de diseño
 
 - Fecha "as of": por defecto sigue la fecha local actual (al abrir, sincronizar y cada medianoche); desactiva "Use current date automatically" en Assumptions para fijar una fecha histórica.
