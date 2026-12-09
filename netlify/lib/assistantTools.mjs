@@ -458,7 +458,7 @@ const boardTools = [
   },
   {
     name: "board_documentos_xeles",
-    description: "Documentos Xeles (Board → Financials): documentos contables CONTPAQi cargados por mes (balanza, auxiliar, posición financiera, pólizas) con su resumen de totales.",
+    description: "Documentos Xeles (Board → Financials → Entidades → Xeles): documentos contables CONTPAQi cargados por mes (balanza, auxiliar, posición financiera, pólizas) con su resumen de totales.",
     input_schema: {
       type: "object",
       properties: { periodo: { type: "string", description: "Mes YYYY-MM (opcional)" } },

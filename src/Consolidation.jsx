@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
 import { useMember, isSuperAdmin } from "./access";
 import {
@@ -11,6 +11,8 @@ import { fetchTrmMonth } from "./banrepRates";
 import { fetchFixMonth } from "./banxicoRates";
 import ErpConnectionsTab from "./ErpConnections";
 import ErpDocumentsTab from "./ErpDocuments";
+import { loadErpDocument } from "./cashflowErpData";
+import { DOC_ENTITIES, DOC_KINDS, FIGURES_ORDER } from "./contpaqDocs";
 
 const MONTHS = ["Ene", "Feb", "Mar", "Abr", "May", "Jun", "Jul", "Ago", "Sep", "Oct", "Nov", "Dic"];
 const MONTH_NAMES = ["Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio", "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"];
@@ -255,7 +257,73 @@ function FxTab({ period, currencies, editable, onSave }) {
   );
 }
 
-function EntityTab({ model, periodId, entity, entities, editable, onSave, maps, resolved, member, onMap }) {
+/**
+ * Entities without an ERP API (Xeles, CONTPAQi): the documents panel, and the entity's figures taken from the month's
+ * documents (balanza › auxiliar › posición financiera with income statement). After an upload for the open month the
+ * figures are taken automatically (draft months); a document already uploaded is taken with the button.
+ */
+function EntityDocuments({ entity, entities, periodId, values, canEdit, boardEditable, onApply }) {
+  const [docs, setDocs] = useState(null);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const load = useCallback(async () => {
+    const { data, error } = await supabase.from("cashflow_erp_documents").select("kind,file,summary,uploaded_at").eq("entity_id", entity.id).eq("period_id", periodId);
+    const list = error ? [] : data || [];
+    setDocs(list);
+    return list;
+  }, [entity.id, periodId]);
+  useEffect(() => { load(); }, [load]);
+  const bestOf = (list) => FIGURES_ORDER.map((k) => list.find((d) => d.kind === k)).find((d) => d && (d.kind !== "posicion" || d.summary?.withPl));
+  const best = docs ? bestOf(docs) : null;
+  const label = (kind) => DOC_KINDS.find((k) => k.id === kind)?.label || kind;
+  const current = values.document;
+  const applied = best && current?.kind === best.kind && current?.uploaded_at === best.uploaded_at;
+  // A document whose debits and credits do not balance is not taken automatically, only after confirming.
+  const unbalanced = (doc) => Math.abs(Number(doc?.summary?.trialDifference) || 0) > 1;
+
+  const apply = async (doc, confirmed = false) => {
+    if (unbalanced(doc) && !confirmed && !window.confirm(`${label(doc.kind)} de ${periodLabel(periodId)} no cuadra (diferencia ${fmt(doc.summary.trialDifference, 2)} ${entity.currency}). ¿Tomar sus cifras de todas formas?`)) return;
+    setBusy(true); setMsg(null);
+    try {
+      const row = await loadErpDocument({ entityId: entity.id, periodId, kind: doc.kind });
+      if (!row?.data?.import) throw new Error("El documento no tiene cifras para el balance y los resultados.");
+      await onApply(row.data.import, { kind: doc.kind, file: row.file, uploaded_at: row.uploaded_at });
+      setMsg({ ok: true, text: `Cifras de ${periodLabel(periodId)} tomadas de: ${label(doc.kind)} (${row.file}). Revisa abajo las cuentas sin asignar.` });
+    } catch (e) { setMsg({ ok: false, text: e.message }); }
+    setBusy(false);
+  };
+  const onChanged = async ({ periodIds, uploaded }) => {
+    const list = await load();
+    if (!uploaded || !canEdit || !periodIds.includes(periodId)) return;
+    const doc = bestOf(list);
+    if (!doc || (current?.kind === doc.kind && current?.uploaded_at === doc.uploaded_at)) return;
+    if (unbalanced(doc)) { setMsg({ ok: false, text: `${label(doc.kind)} de ${periodLabel(periodId)} no cuadra: sus cifras no se tomaron. Revisa el archivo antes de usarlo.` }); return; }
+    await apply(doc, true);
+  };
+
+  return (
+    <>
+      <ErpDocumentsTab editable={boardEditable} periodId={periodId} entities={entities} onChanged={onChanged} />
+      <section className="cons-card">
+        <h3>Cifras de {periodLabel(periodId)} desde los documentos</h3>
+        {docs == null ? <p className="admin-note">Cargando…</p>
+          : !best ? <p className="admin-note">No hay balanza, auxiliar ni posición financiera con estado de resultados de {periodLabel(periodId)}: sube uno arriba para tomar las cifras de la entidad.{current ? ` Las cifras actuales vienen de ${label(current.kind)} (${current.file}).` : ""}</p>
+            : applied ? <p className="admin-note">✓ El balance y los resultados de {periodLabel(periodId)} vienen de: <b>{label(best.kind)}</b> ({best.file}).</p>
+              : (
+                <div className="cons-docs-apply">
+                  {unbalanced(best) && <div className="cons-warning">⚠ {label(best.kind)} no cuadra: diferencia de {fmt(best.summary.trialDifference, 2)} {entity.currency} entre débitos y créditos. Revisa el archivo antes de tomar sus cifras.</div>}
+                  <p className="admin-note"><b>{label(best.kind)}</b> de {periodLabel(periodId)} ({best.file}) aún no se usa en el balance y los resultados de la entidad.{current ? ` Hoy vienen de ${label(current.kind)} (${current.file}).` : values.import ? " Hoy vienen de una carga anterior." : ""}</p>
+                  {canEdit ? <button className="admin-primary-button" disabled={busy} onClick={() => apply(best)}>{busy ? "Aplicando…" : "Tomar cifras del documento"}</button>
+                    : <p className="admin-note">{boardEditable ? "El mes está cerrado: un Super Admin debe reabrirlo para cambiar las cifras." : "Se necesita acceso de edición a Board."}</p>}
+                </div>
+              )}
+        {msg && <div className={msg.ok ? "admin-notice" : "board-doc-error"} role="status">{msg.text}</div>}
+      </section>
+    </>
+  );
+}
+
+function EntityTab({ model, periodId, entity, entities, editable, boardEditable, onSave, maps, resolved, member, onMap }) {
   const e = model.entry(periodId, entity.id);
   const values = e?.values || {};
   const imported = Boolean(values.import);
@@ -281,6 +349,12 @@ function EntityTab({ model, periodId, entity, entities, editable, onSave, maps, 
             : <button className="admin-primary-button" onClick={() => save({}, "loaded")}>Marcar como cargada</button>)}
         </div>
       </div>
+
+      {DOC_ENTITIES.includes(entity.id) && (
+        <EntityDocuments
+          entity={entity} entities={entities} periodId={periodId} values={values} canEdit={editable} boardEditable={boardEditable}
+          onApply={(imp, document) => onSave(entity.id, { ...importToValues({ values, imp, maps, entity, entities, model, periodId }), document }, "loaded")} />
+      )}
 
       <ImportPanel
         key={`${periodId}-${entity.id}`} entity={entity} entities={entities} periodId={periodId} model={model} values={values} resolved={resolved} editable={editable} member={member}
@@ -637,7 +711,6 @@ function ResultsTab({ model, periods, entities, periodId }) {
 const TABS = [
   { id: "summary", label: "Resumen" }, { id: "alerts", label: "Alertas" }, { id: "fx", label: "Tasas" }, { id: "entities", label: "Entidades" },
   { id: "eliminations", label: "Eliminaciones" }, { id: "bs", label: "Balance" }, { id: "pl", label: "Resultados" },
-  { id: "docs", label: "Documentos Xeles" },
   { id: "erp", label: "Conexiones ERP (prueba)", editOnly: true },
 ];
 
@@ -782,7 +855,7 @@ export default function FinancialsTool({ editable }) {
       {period && (
         <>
           <nav className="cons-tabs" aria-label="Pasos de la consolidación">
-            {TABS.filter((t) => (!isHistory || ["summary", "bs", "pl", "docs"].includes(t.id)) && (!t.editOnly || editable)).map((t) => {
+            {TABS.filter((t) => (!isHistory || ["summary", "bs", "pl"].includes(t.id)) && (!t.editOnly || editable)).map((t) => {
               const c = t.id === "alerts" ? countBy(analysis.alerts) : null;
               return (
                 <button key={t.id} className={tab === t.id ? "is-active" : ""} onClick={() => setTab(t.id)}>
@@ -818,7 +891,7 @@ export default function FinancialsTool({ editable }) {
               </div>
               {entityId && (
                 <EntityTab
-                  key={`${periodId}-${entityId}`} model={model} periodId={periodId} entity={entities.find((e) => e.id === entityId)} entities={entities} editable={canEdit} onSave={saveEntry}
+                  key={`${periodId}-${entityId}`} model={model} periodId={periodId} entity={entities.find((e) => e.id === entityId)} entities={entities} editable={canEdit} boardEditable={editable} onSave={saveEntry}
                   maps={maps[entityId] || {}} resolved={analysis.resolve(periodId, entityId)} member={member} onMap={(rows) => saveMaps(entityId, rows)} />
               )}
             </>
@@ -826,7 +899,6 @@ export default function FinancialsTool({ editable }) {
           {tab === "eliminations" && !isHistory && <EliminationsTab model={model} periodId={periodId} editable={canEdit} onSave={saveEntry} suggestion={analysis.eliminations} entities={entities} />}
           {tab === "bs" && <BalanceTab model={shown} periodId={periodId} entities={included} />}
           {tab === "pl" && <ResultsTab model={withTax} periods={periods} entities={entities} periodId={periodId} />}
-          {tab === "docs" && <ErpDocumentsTab editable={editable} periodId={periodId} entities={entities} />}
           {tab === "erp" && editable && !isHistory && (
             <ErpConnectionsTab model={model} periodId={periodId} periodName={periodLabel(periodId)} entities={entities} maps={maps} editable={canEdit} member={member} onSave={saveEntry} />
           )}

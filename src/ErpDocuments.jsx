@@ -1,7 +1,8 @@
-// Board → Financials → «Documentos Xeles»: accounting documents of the entities without an ERP API (Xeles, CONTPAQi),
+// Board → Financials → Entidades → Xeles: accounting documents of the entities without an ERP API (Xeles, CONTPAQi),
 // balanza and auxiliar per month, estado de posición financiera (one file with every month) and diario y pólizas.
 // Files are read on the server (netlify/functions/cashflow-erp-documents.mjs, src/contpaqDocs.js) and stored in
-// public.cashflow_erp_documents; balanza › auxiliar › posición also give Xeles's month figures in Cashflow.
+// public.cashflow_erp_documents; balanza › auxiliar › posición give Xeles's month figures in Financials (the entity's
+// statements, applied by Consolidation.jsx) and in Cashflow.
 
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { supabase } from "./supabaseClient";
@@ -192,8 +193,11 @@ function DocDetail({ doc, others, onClose }) {
   );
 }
 
-/** Tab of Board → Financials. editable: edit access to Board. periodId: month selected in Financials. */
-export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, entities }) {
+/**
+ * Panel of Board → Financials → Entidades → Xeles. editable: edit access to Board. periodId: month selected in
+ * Financials. onChanged({ periodIds, kind }): called after an upload or a delete, so the entity can take the figures.
+ */
+export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, entities, onChanged }) {
   const { docs: all, missing, error, reload } = useDocs();
   const entityId = DOC_ENTITIES[0];
   const entity = entities.find((e) => e.id === entityId);
@@ -226,11 +230,13 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
         clearFiles();
         await reload();
         if (list.length) { const last = list[list.length - 1].periodId; setPeriodId(last); setView({ period_id: last, kind }); }
+        onChanged?.({ periodIds: list.map((m) => m.periodId), kind, uploaded: true });
       } else {
-        setMsg({ ok: true, text: `${def.label} de ${monthLabel(periodId)} cargado: ${docLine(kind, res.summary)}.${res.figuresFrom ? ` Las cifras del mes de ${short} en el Cashflow salen de: ${docKind(res.figuresFrom).label}.` : ""}` });
+        setMsg({ ok: true, text: `${def.label} de ${monthLabel(periodId)} cargado: ${docLine(kind, res.summary)}.${res.figuresFrom ? ` Las cifras del mes de ${short} salen de: ${docKind(res.figuresFrom).label}.` : ""}` });
         clearFiles();
         await reload();
         setView({ period_id: periodId, kind });
+        onChanged?.({ periodIds: [periodId], kind, uploaded: true });
       }
     } catch (e) { setMsg({ ok: false, text: e.message }); }
     setBusy(false);
@@ -242,6 +248,7 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
       await deleteErpDocument({ entityId, periodId: d.period_id, kind: d.kind });
       await reload();
       if (view?.period_id === d.period_id && view?.kind === d.kind) setView(null);
+      onChanged?.({ periodIds: [d.period_id], kind: d.kind, uploaded: false });
     } catch (e) { setMsg({ ok: false, text: e.message }); }
     setBusy(false);
   };
@@ -256,9 +263,9 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
         <p className="admin-note" style={{ marginTop: 0 }}>
           CONTPAQi no tiene API: sube los reportes exportados a Excel (.xlsx) o .csv (el .xls antiguo no se lee). La <b>balanza</b> y el <b>auxiliar</b> se suben por mes.
           El <b>estado de posición financiera</b> es un solo archivo con todos los meses acumulados (una hoja por mes): se toma cada mes de ahí; si se agrega el estado de
-          resultados con una columna por mes (ER 12 periodos), también los ingresos y egresos. Balanza › auxiliar › posición dan las cifras del mes de {short} en
-          Cashflow → Contabilidad (un mes cerrado aquí en Financials manda). <b>Diario y pólizas</b> es un archivo por mes para consulta, con el detalle de cada póliza.
-          Subir otro archivo del mismo tipo reemplaza los meses que trae. Estos archivos no cambian la carga de la entidad en la pestaña Entidades.
+          resultados con una columna por mes (ER 12 periodos), también los ingresos y egresos. <b>De aquí salen las cifras de {short}</b>: balanza › auxiliar › posición
+          (esta última solo si trae el estado de resultados) dan el balance y los resultados de la entidad en Financials y las cifras del mes en Cashflow → Contabilidad.
+          <b>Diario y pólizas</b> es un archivo por mes para consulta, con el detalle de cada póliza. Subir otro archivo del mismo tipo reemplaza los meses que trae.
         </p>
         {missing ? (
           <div className="board-doc-error">Falta la tabla <code>cashflow_erp_documents</code>: un administrador debe ejecutar <code>supabase/cashflow-erp-documents.sql</code> en el SQL Editor de Supabase.</div>
@@ -278,7 +285,7 @@ export default function ErpDocumentsTab({ editable, periodId: selectedPeriod, en
             {msg && <div className={msg.ok ? "admin-notice" : "board-doc-error"} role="status" style={{ marginTop: 10 }}>{msg.text}</div>}
             <div style={{ overflow: "auto", marginTop: 12 }}>
               <table style={{ borderCollapse: "collapse", width: "100%" }}>
-                <thead><tr><th style={th}>Mes</th>{DOC_KINDS.map((k) => <th key={k.id} style={th}>{k.label}</th>)}<th style={th}>Cifras en Cashflow</th></tr></thead>
+                <thead><tr><th style={th}>Mes</th>{DOC_KINDS.map((k) => <th key={k.id} style={th}>{k.label}</th>)}<th style={th}>Cifras del mes</th></tr></thead>
                 <tbody>
                   {shownMonths.map((mk) => {
                     const figures = FIGURES_ORDER.find((k) => docOf(mk, k));
