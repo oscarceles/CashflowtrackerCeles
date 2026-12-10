@@ -4,11 +4,19 @@
 import { MRR_HISTORY, MRR_HISTORY_LAST } from "./mrrHistory";
 
 export const ENTITIES = [
-  { id: "celes", label: "Celes Technologies", color: "#2a78d6" },
-  { id: "biai", label: "BIAI Technologies", color: "#1baf7a" },
-  { id: "xeles", label: "Xeles", color: "#eb6834" },
+  { id: "celes", label: "Celes Technologies", short: "Celes", color: "#2a78d6" },
+  { id: "biai", label: "BIAI Technologies", short: "BIAI", color: "#1baf7a" },
+  { id: "xeles", label: "Xeles", short: "Xeles", color: "#eb6834" },
+  { id: "chile", label: "Celes SPA (Chile)", short: "Chile", color: "#8a5cd6" },
 ];
-export const entityOf = (razonCeles) => (/biai/i.test(razonCeles || "") ? "biai" : /xeles/i.test(razonCeles || "") ? "xeles" : "celes");
+/** Entity of a master client's "Razón social Celes" (Celes SPA is the Chilean company). */
+export const entityOf = (razonCeles) => {
+  const r = razonCeles || "";
+  if (/biai/i.test(r)) return "biai";
+  if (/xeles/i.test(r)) return "xeles";
+  if (/celes/i.test(r) && /\bspa\b|chile/i.test(r)) return "chile";
+  return "celes";
+};
 
 const round2 = (n) => Math.round(n * 100) / 100;
 const daysIn = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();

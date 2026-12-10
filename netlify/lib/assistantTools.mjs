@@ -252,7 +252,7 @@ const cashflowTools = [
   },
   {
     name: "cashflow_contabilidad",
-    description: "Contabilidad (ERP): cifras reales por mes en USD del grupo y por entidad (Celes US, Biai, Xeles): efectivo en bancos al cierre, ingresos, egresos operativos e inversión capitalizada, con su fuente (QuickBooks, Siigo, Financials o archivo CONTPAQi).",
+    description: "Contabilidad (ERP): cifras reales por mes en USD del grupo y por entidad (Celes US, Biai, Xeles, Celes SPA Chile): efectivo en bancos al cierre, ingresos, egresos operativos e inversión capitalizada, con su fuente (QuickBooks, Siigo, Financials o archivo CONTPAQi).",
     input_schema: {
       type: "object",
       properties: {
@@ -406,7 +406,7 @@ const boardTools = [
   },
   {
     name: "board_kpis_mrr",
-    description: "KPIs de Board: MRR y ARR contractual por mes (USD) y por entidad (Celes, BIAI, Xeles), con los clientes del último mes. El histórico viene del archivo de devengo; los meses siguientes, del Master Clients del Cashflow (solo si el usuario también tiene acceso a Cashflow).",
+    description: "KPIs de Board: MRR y ARR contractual por mes (USD) y por entidad (Celes, BIAI, Xeles, Celes SPA Chile), con los clientes del último mes. El histórico viene del archivo de devengo; los meses siguientes, del Master Clients del Cashflow (solo si el usuario también tiene acceso a Cashflow).",
     input_schema: {
       type: "object",
       properties: {

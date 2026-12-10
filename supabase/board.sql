@@ -148,8 +148,10 @@ insert into public.consolidation_entities (id, name, country, currency, is_holdi
   ('celes-us', 'Celes Technologies, Inc.', 'Estados Unidos', 'USD', true, true, 1),
   ('biai-colombia', 'Biai Technologies S.A.S.', 'Colombia', 'COP', false, true, 2),
   ('xeles-mexico', 'Xeles S.A. de C.V.', 'México', 'MXN', false, true, 3),
-  ('celes-chile', 'Celes (Chile)', 'Chile', 'CLP', false, false, 4)
+  ('celes-chile', 'Celes SPA', 'Chile', 'CLP', false, true, 4)
 on conflict (id) do nothing;
+-- Celes SPA (Chile) joined the consolidation in December 2026.
+update public.consolidation_entities set name = 'Celes SPA', included = true where id = 'celes-chile' and name = 'Celes (Chile)';
 
 create table if not exists public.consolidation_periods (
   id text primary key check (id ~ '^\d{4}-\d{2}$'),

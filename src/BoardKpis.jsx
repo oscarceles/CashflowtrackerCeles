@@ -127,7 +127,7 @@ export default function KpisView() {
             <div className="cons-tile kpi-hero"><span>MRR · {longLabel(last.id)}</span><b>{usd(last.mrr)}</b><Delta value={last.mom} /><small>vs {series.length > 1 ? longLabel(series[series.length - 2].id) : "—"}</small></div>
             <div className="cons-tile kpi-hero"><span>ARR (MRR × 12)</span><b>{usd(last.arr)}</b><Delta value={last.yoy} /><small>vs {MONTH_NAMES[+last.id.slice(5) - 1].toLowerCase()} {+last.id.slice(0, 4) - 1}</small></div>
             <div className="cons-tile"><span>MRR neto nuevo del mes</span><b>{last.netNew == null ? "—" : usd(last.netNew)}</b><small>Cambio de MRR vs mes anterior</small></div>
-            <div className="cons-tile"><span>Clientes con MRR</span><b>{last.clients.length}</b><small>{ENTITIES.map((e) => `${e.label.split(" ")[0]} ${last.clients.filter((c) => c.entity === e.id).length}`).join(" · ")}</small></div>
+            <div className="cons-tile"><span>Clientes con MRR</span><b>{last.clients.length}</b><small>{ENTITIES.map((e) => `${e.short} ${last.clients.filter((c) => c.entity === e.id).length}`).join(" · ")}</small></div>
             <div className="cons-tile"><span>Crecimiento mensual compuesto</span><b>{pct(cmgr(6))}</b><small>Últimos 6 meses · 12 meses: {pct(cmgr(12))}</small></div>
           </div>
 
@@ -169,7 +169,7 @@ export default function KpisView() {
               <table className="admin-table cons-table">
                 <thead>
                   <tr>
-                    <th>Mes</th><th className="num">MRR</th>{ENTITIES.map((e) => <th key={e.id} className="num">{e.label.split(" ")[0]}</th>)}
+                    <th>Mes</th><th className="num">MRR</th>{ENTITIES.map((e) => <th key={e.id} className="num">{e.short}</th>)}
                     <th className="num">Neto nuevo</th><th className="num">vs mes ant.</th><th className="num">ARR</th><th className="num">vs año ant.</th>
                     <th className="num">Ingresos Financials</th><th>Fuente</th>
                   </tr>

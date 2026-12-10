@@ -9,6 +9,7 @@ import ImportPanel, { importToValues } from "./ConsolidationImport";
 import { lineLabel } from "./erpImport";
 import { fetchTrmMonth } from "./banrepRates";
 import { fetchFixMonth } from "./banxicoRates";
+import { fetchDolarMonth } from "./bcchRates";
 import ErpConnectionsTab from "./ErpConnections";
 import ErpDocumentsTab from "./ErpDocuments";
 import { loadErpDocument } from "./cashflowErpData";
@@ -182,10 +183,11 @@ function SummaryTab({ model, periodId, onGo, alerts }) {
   );
 }
 
-/** Official sources the Tasas tab can fill from: COP from the TRM, MXN from the FIX. */
+/** Official sources the Tasas tab can fill from: COP from the TRM, MXN from the FIX, CLP from the dólar observado. */
 const RATE_SOURCES = {
   COP: { source: "Banrep", decimals: 2, fetchMonth: fetchTrmMonth, dayType: "días" },
   MXN: { source: "Banxico", decimals: 4, fetchMonth: fetchFixMonth, dayType: "días hábiles" },
+  CLP: { source: "Banco Central de Chile", decimals: 2, fetchMonth: fetchDolarMonth, dayType: "días hábiles" },
 };
 
 function FxTab({ period, currencies, editable, onSave }) {
@@ -240,7 +242,7 @@ function FxTab({ period, currencies, editable, onSave }) {
         )}
       </div>
       {note && <div className={note.type === "error" ? "board-doc-error" : "admin-notice"} role="status">{note.text}</div>}
-      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.{editable ? " Los botones llenan COP con la TRM oficial (Banrep) y MXN con el FIX (Banxico)." : ""}</p>
+      <p className="admin-note">Moneda local por 1 USD. Promedio del mes para el estado de resultados; cierre del último día del mes para el balance.{editable ? " Los botones llenan COP con la TRM oficial (Banrep) y MXN con el FIX (Banxico) y CLP con el dólar observado (Banco Central de Chile)." : ""}</p>
       <table className="admin-table cons-table">
         <thead><tr><th>Moneda</th><th className="num">Promedio del mes</th><th className="num">Cierre del mes</th></tr></thead>
         <tbody>

@@ -18,6 +18,7 @@ export const ERP_ENTITIES = [
   { id: "celes-us", short: "Celes US", name: "Celes Technologies, Inc.", currency: "USD", provider: "qbo", label: "QuickBooks Online" },
   { id: "biai-colombia", short: "Biai", name: "Biai Technologies S.A.S.", currency: "COP", provider: "siigo", label: "Siigo Nube" },
   { id: "xeles-mexico", short: "Xeles", name: "Xeles S.A. de C.V.", currency: "MXN", provider: null, label: "Financials (CONTPAQi)" },
+  { id: "celes-chile", short: "Celes Chile", name: "Celes SPA", currency: "CLP", provider: null, label: "Financials (archivos)" },
 ];
 
 const norm = (s) => String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -32,6 +33,7 @@ export function entityOfRazon(razon) {
   const n = norm(razon);
   if (n.includes("biai")) return "biai-colombia";
   if (n.includes("xeles")) return "xeles-mexico";
+  if (n.includes("celes") && /\bspa\b|chile/.test(n)) return "celes-chile";
   if (n.includes("celes")) return "celes-us";
   return null;
 }
@@ -247,7 +249,7 @@ export function buildActuals({ rows = [], fx = [] } = {}) {
   const groupRow = (mk) => byKey.get(`group|${mk}`) || null;
   /**
    * Group (consolidated) month in USD: from the Financials history when present, else the sum of the entities that
-   * have the month loaded (complete = all three; a partial month, e.g. without Xeles, sums the ones available).
+   * have the month loaded (complete = all of ERP_ENTITIES; a partial month, e.g. without Xeles, sums the ones available).
    */
   const groupMonth = (mk) => {
     const entities = Object.fromEntries(ERP_ENTITIES.map((e) => [e.id, entityMonth(e.id, mk)]));

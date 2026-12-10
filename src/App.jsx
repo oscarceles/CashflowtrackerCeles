@@ -209,7 +209,7 @@ function ClientForm({ initial, onSave, onClose, isNew }) {
         <Field label="Country"><input style={inputStyle} value={c.country || ""} onChange={set("country")} /></Field>
         <Field label="Razón Social Celes">
           <select style={inputStyle} value={c.razonCeles || ""} onChange={set("razonCeles")}>
-            <option>Celes Technologies Inc</option><option>BIAI Technologies SAS</option><option>Xeles SAPI de CV</option>
+            <option>Celes Technologies Inc</option><option>BIAI Technologies SAS</option><option>Xeles SAPI de CV</option><option>Celes SPA</option>
           </select>
         </Field>
         <Field label="Razón Social Cliente"><input style={inputStyle} value={c.razonCliente || ""} onChange={set("razonCliente")} /></Field>
@@ -1181,7 +1181,7 @@ function AccountingView({ erp, M, state, setState }) {
           <div style={{ maxWidth: 720 }}>
             <div style={{ fontWeight: 700, marginBottom: 6 }}>Datos contables en el Cashflow</div>
             <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>
-              Celes US desde <b>QuickBooks Online</b> y Biai desde <b>Siigo Nube</b> por API; Xeles (CONTPAQi, sin API) desde los documentos que se suben en <b>Board → Financials → Documentos Xeles</b> (balanza, auxiliar o posición financiera) y los meses ya cargados de todas las entidades desde <b>Board → Financials</b>.
+              Celes US desde <b>QuickBooks Online</b> y Biai desde <b>Siigo Nube</b> por API; Xeles (CONTPAQi, sin API) desde los documentos que se suben en <b>Board → Financials → Entidades → Xeles</b> (balanza, auxiliar o posición financiera), Celes SPA (Chile, sin API) desde los estados que se cargan en <b>Board → Financials → Entidades</b> y los meses ya cargados de todas las entidades desde <b>Board → Financials</b>.
               Se sincroniza solo cada día (6:00 a. m. Colombia) y con el botón. Con la opción activa, las facturas cobradas en el ERP cuentan como pagadas,
               los meses terminados usan los egresos contables cuando incluyen la inversión capitalizada (CAPEX) y el saldo se ajusta a los bancos de la contabilidad al cierre de cada mes. Si a un mes le falta una entidad (p. ej. Xeles), se usa lo que hay de las demás y la fila lo marca con «Falta …».
             </div>
@@ -1230,7 +1230,7 @@ function AccountingView({ erp, M, state, setState }) {
                     <td style={{ ...td, fontWeight: 600 }}>{a ? (open[mk] ? "▾ " : "▸ ") : ""}{monthLabel(mk)}</td>
                     <td style={td}>{!a ? <span style={{ color: T.sub }}>Sin datos</span>
                       : a.source === "history" ? <span style={{ fontSize: 12 }}>Histórico consolidado</span>
-                        : a.complete ? <span style={{ fontSize: 12 }}>3 entidades{a.provisional ? " · prov." : ""}</span>
+                        : a.complete ? <span style={{ fontSize: 12 }}>{ERP_ENTITIES.length} entidades{a.provisional ? " · prov." : ""}</span>
                           : <span style={{ fontSize: 12, color: T.amber }}>Falta {missingEntities.join(", ")}</span>}</td>
                     <td style={{ ...tdN, color: a?.cashUsd < 0 ? T.red : T.ink }}>{a?.cashUsd != null ? fmt$(a.cashUsd) : "—"}</td>
                     <td style={tdN}>{a?.revenueUsd != null ? fmt$(a.revenueUsd) : "—"}</td>
@@ -1268,7 +1268,7 @@ function AccountingView({ erp, M, state, setState }) {
         <div style={{ fontSize: 13, color: T.sub, lineHeight: 1.6 }}>
           Las facturas del Cashflow se emparejan con las del ERP por entidad (razón social Celes del cliente) y número.
           Si el ERP la tiene saldada con un pago (QuickBooks) o recibo de caja (Siigo), cuenta como pagada en esa fecha, salvo que ya se haya marcado pagada a mano.
-          Xeles no tiene cobros automáticos (CONTPAQi no tiene API).
+          Xeles y Celes SPA (Chile) no tienen cobros automáticos (sin conexión por API).
         </div>
         <div style={{ display: "flex", gap: 22, flexWrap: "wrap", margin: "12px 0 4px", fontSize: 13 }}>
           <div>Facturas ERP leídas: <b>{erp.invoices.length}</b></div>
@@ -1693,7 +1693,7 @@ function BoardWorkspace({ editable }) {
     { id: "entity-celes-us", label: "Celes (US)" },
     { id: "entity-biai-colombia", label: "Biai (Colombia)" },
     { id: "entity-xeles-mexico", label: "Xeles (Mexico)" },
-    { id: "entity-celes-chile", label: "Celes (Chile)" },
+    { id: "entity-celes-chile", label: "Celes SPA (Chile)" },
   ];
   const selectedEntity = entitySections.find((entity) => entity.id === section);
   const consolidatedSections = [

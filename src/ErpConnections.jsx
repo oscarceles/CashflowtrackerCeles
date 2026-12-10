@@ -220,7 +220,7 @@ export default function ErpConnectionsTab({ model, periodId, periodName, entitie
             maps={maps[entity.id] || {}} editable={editable} member={member} onSave={onSave} onChanged={loadStatus} />
         );
       })}
-      <p className="admin-note">Xeles todavía no tiene conexión: se sigue cargando con archivos en Entidades.</p>
+      <p className="admin-note">Xeles y Celes SPA (Chile) todavía no tienen conexión: se cargan con archivos en Entidades.</p>
       <p className="admin-note">
         Soporte de las conexiones ERP: <a href="mailto:admin@celes.ai">admin@celes.ai</a>. Incluye el mensaje de error completo (con el intuit_tid si aparece).
       </p>
